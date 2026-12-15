@@ -12,7 +12,7 @@
       },
       "versions": {
         "0.1.0": {
-          "url": "https://raw.githubusercontent.com/SEU_USUARIO/SEU_REPOSITORIO/main/releases/Call-Tools-Plugin-0.1.0.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.1.0.zip",
           "sha256": "f416e3ed69b5b1e94ae69592e631276af9cd396d9070c8d79e90ccd997095cf5",
           "size": 8190,
           "dependencies": {
