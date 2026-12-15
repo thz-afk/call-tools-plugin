@@ -1,20 +1,20 @@
 {
   "format": 1,
   "name": "Valenced Community Plugins",
-  "description": "Plugins comunitarios para Valenced.",
+  "description": "Plugins comunitários para Valenced.",
   "plugins": {
     "dev.valenced.call-tools": {
       "name": "Call Tools",
-      "description": "Selecione participantes de um canal de voz para movê-los um por um e copie s!warn com o ID pelo menu de perfil ou mensagem.",
+      "description": "Movimentação sequencial entre calls, Copiar warn e preferências persistentes com diagnóstico de integração.",
       "author": "Community plugin (unofficial)",
       "channels": {
-        "latest": "0.1.0"
+        "latest": "0.1.1"
       },
       "versions": {
-        "0.1.0": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.1.0.zip",
-          "sha256": "f416e3ed69b5b1e94ae69592e631276af9cd396d9070c8d79e90ccd997095cf5",
-          "size": 8190,
+        "0.1.1": {
+          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.1.1.zip",
+          "sha256": "e47059157df0c2718f4d5d193e73cf7d7ae77a8b35ee4fe2329c108e8ab1e573",
+          "size": 9550,
           "dependencies": {
             "valenced.api": {
               "version": "*"

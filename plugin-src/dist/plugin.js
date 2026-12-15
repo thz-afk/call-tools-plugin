@@ -51,6 +51,46 @@
     const patchedMenus = new WeakSet()
     let pluginApi
 
+    // Visible diagnostics: a plugin can be enabled while no Discord component
+    // from the current client build matches our hooks. Never hide that state.
+    const diagnostics = {
+        started: false,
+        channelModules: [],
+        contextModules: [],
+        menuModules: [],
+        errors: [],
+        startedAt: null,
+    }
+    const diagnosticListeners = new Set()
+
+    function updateDiagnostics(patch) {
+        Object.assign(diagnostics, patch)
+        for (const listener of diagnosticListeners) {
+            try { listener({ ...diagnostics }) } catch {}
+        }
+    }
+
+    function addDiagnosticError(area, error) {
+        const entry = `${area}: ${String(error?.message ?? error)}`
+        updateDiagnostics({ errors: [...diagnostics.errors.slice(-4), entry] })
+        try { pluginApi?.logger?.error?.(`[${PLUGIN_ID}] ${entry}`, error) } catch {}
+    }
+
+    async function saveSetting(api, patch) {
+        try {
+            await api.jsonStorage.set(patch)
+            const stored = await api.jsonStorage.get()
+            const matches = Object.entries(patch).every(([key, value]) => stored?.[key] === value)
+            if (!matches) throw new Error('O valor salvo não pôde ser confirmado no armazenamento do plugin.')
+            try { api.logger?.log?.(`[${PLUGIN_ID}] settings saved: ${Object.keys(patch).join(', ')}`) } catch {}
+            return true
+        } catch (error) {
+            Alert.alert('Não foi possível salvar', String(error?.message ?? error))
+            addDiagnosticError('Armazenamento', error)
+            return false
+        }
+    }
+
     const colors = {
         text: '#f2f3f5',
         muted: '#b5bac1',
@@ -546,62 +586,145 @@
     }
 
     function installPatches(api) {
-        for (const exportName of CHANNEL_EXPORTS) {
-            const unsubscribe = getModules(withProps(exportName), exports => {
-                const Component = exports?.[exportName]
-                if (typeof Component !== 'function') return
-                api.cleanup(insteadJSX(Component, ([type, props, key], jsx) => {
-                    if (typeof type !== 'function' || type.prototype?.isReactComponent) return jsx(type, props, key)
-                    return jsx(patchChannelRow(type), props, key)
-                }))
-            }, { max: 1 })
-            api.cleanup(unsubscribe)
+        const recordModule = (key, exportName) => {
+            const current = diagnostics[key]
+            if (!current.includes(exportName)) updateDiagnostics({ [key]: [...current, exportName] })
         }
 
-        const menuUnsubscribe = getModules(withProps('ContextMenu'), exports => {
-            const Component = exports?.ContextMenu
-            if (typeof Component !== 'function' || patchedMenus.has(Component)) return
-            patchedMenus.add(Component)
-            api.cleanup(insteadJSX(Component, ([type, props, key], jsx) => {
-                const userId = getTargetUserId(props)
-                if (!userId || !Array.isArray(props?.items)) return jsx(type, props, key)
-                return jsx(type, { ...props, items: appendCopyWarnItem(props.items, userId) }, key)
-            }))
-        }, { max: 4 })
-        api.cleanup(menuUnsubscribe)
+        for (const exportName of CHANNEL_EXPORTS) {
+            try {
+                const unsubscribe = getModules(withProps(exportName), exports => {
+                    try {
+                        const Component = exports?.[exportName]
+                        if (typeof Component !== 'function') return
+                        recordModule('channelModules', exportName)
+                        const unpatch = insteadJSX(Component, ([type, props, key], jsx) => {
+                            if (typeof type !== 'function' || type.prototype?.isReactComponent) return jsx(type, props, key)
+                            return jsx(patchChannelRow(type), props, key)
+                        })
+                        api.cleanup(unpatch)
+                        try { api.logger?.log?.(`[${PLUGIN_ID}] channel component matched: ${exportName}`) } catch {}
+                    } catch (error) {
+                        addDiagnosticError(`Hook de canal ${exportName}`, error)
+                    }
+                }, { max: 1 })
+                api.cleanup(unsubscribe)
+            } catch (error) {
+                addDiagnosticError(`Busca de canal ${exportName}`, error)
+            }
+        }
+
+        try {
+            const menuUnsubscribe = getModules(withProps('ContextMenu'), exports => {
+                try {
+                    const Component = exports?.ContextMenu
+                    if (typeof Component !== 'function' || patchedMenus.has(Component)) return
+                    patchedMenus.add(Component)
+                    recordModule('menuModules', 'ContextMenu')
+                    const unpatch = insteadJSX(Component, ([type, props, key], jsx) => {
+                        const userId = getTargetUserId(props)
+                        if (!userId || !Array.isArray(props?.items)) return jsx(type, props, key)
+                        return jsx(type, { ...props, items: appendCopyWarnItem(props.items, userId) }, key)
+                    })
+                    api.cleanup(unpatch)
+                    try { api.logger?.log?.(`[${PLUGIN_ID}] ContextMenu component matched`) } catch {}
+                } catch (error) {
+                    addDiagnosticError('Hook ContextMenu', error)
+                }
+            }, { max: 4 })
+            api.cleanup(menuUnsubscribe)
+        } catch (error) {
+            addDiagnosticError('Busca ContextMenu', error)
+        }
 
         for (const exportName of CONTEXT_SOURCE_EXPORTS) {
-            const unsubscribe = getModules(withProps(exportName), exports => {
-                const Component = exports?.[exportName]
-                if (typeof Component !== 'function') return
-                api.cleanup(insteadJSX(Component, ([type, props, key], jsx) => {
-                    if (typeof type !== 'function' || type.prototype?.isReactComponent) return jsx(type, props, key)
-                    return jsx(patchContextSource(type), props, key)
-                }))
-            }, { max: 1 })
-            api.cleanup(unsubscribe)
+            try {
+                const unsubscribe = getModules(withProps(exportName), exports => {
+                    try {
+                        const Component = exports?.[exportName]
+                        if (typeof Component !== 'function') return
+                        recordModule('contextModules', exportName)
+                        const unpatch = insteadJSX(Component, ([type, props, key], jsx) => {
+                            if (typeof type !== 'function' || type.prototype?.isReactComponent) return jsx(type, props, key)
+                            return jsx(patchContextSource(type), props, key)
+                        })
+                        api.cleanup(unpatch)
+                        try { api.logger?.log?.(`[${PLUGIN_ID}] context component matched: ${exportName}`) } catch {}
+                    } catch (error) {
+                        addDiagnosticError(`Hook de contexto ${exportName}`, error)
+                    }
+                }, { max: 1 })
+                api.cleanup(unsubscribe)
+            } catch (error) {
+                addDiagnosticError(`Busca de contexto ${exportName}`, error)
+            }
         }
+
+        updateDiagnostics({ started: true, startedAt: Date.now() })
+        try {
+            api.logger?.log?.(
+                `[${PLUGIN_ID}] start concluído; aguardando módulos. Nomes monitorados: ${CHANNEL_EXPORTS.length} de canais, ${CONTEXT_SOURCE_EXPORTS.length} de contexto e ContextMenu.`,
+            )
+        } catch {}
     }
 
     function SettingsComponent({ api }) {
-        const stored = api.jsonStorage.use() ?? DEFAULTS
-        return h(ScrollView, { contentContainerStyle: { padding: 16 } },
+        const stored = { ...DEFAULTS, ...(api.jsonStorage.use() ?? {}) }
+        const [diag, setDiag] = React.useState({ ...diagnostics })
+
+        React.useEffect(() => {
+            const listener = value => setDiag(value)
+            diagnosticListeners.add(listener)
+            setDiag({ ...diagnostics })
+            return () => diagnosticListeners.delete(listener)
+        }, [])
+
+        const copyDiagnostics = () => {
+            const report = [
+                `Plugin iniciado: ${diag.started ? 'sim' : 'não'}`,
+                `Componentes de canal encontrados: ${diag.channelModules.join(', ') || 'nenhum'}`,
+                `Componentes de contexto encontrados: ${diag.contextModules.join(', ') || 'nenhum'}`,
+                `Menus encontrados: ${diag.menuModules.join(', ') || 'nenhum'}`,
+                `Erros: ${diag.errors.join(' | ') || 'nenhum registrado'}`,
+            ].join('\n')
+            try {
+                Clipboard.setString(report)
+                Alert.alert('Diagnóstico copiado', 'Cole o relatório aqui para identificarmos por que os comandos não aparecem.')
+            } catch (error) {
+                Alert.alert('Falha ao copiar diagnóstico', String(error?.message ?? error))
+            }
+        }
+
+        return h(ScrollView, { contentContainerStyle: { padding: 16, paddingBottom: 36 } },
             h(Text, { style: styles.settingTitle }, 'Call Tools'),
             h(Text, { style: styles.settingText }, 'Segure um canal de voz para selecionar participantes e movê-los um por um para outra call. Nos menus de perfil e mensagem, use “Copiar warn” para copiar s!warn com o ID do autor.'),
             h(View, { style: styles.settingRow },
                 h(View, { style: { flex: 1, paddingRight: 12 } },
                     h(Text, { style: { color: colors.text, fontSize: 14, fontWeight: '600' } }, 'Mostrar avatares'),
-                    h(Text, { style: { color: colors.muted, fontSize: 12 } }, 'Exibe a foto dos participantes na seleção de movimentação.'),
+                    h(Text, { style: { color: colors.muted, fontSize: 12 } }, 'Só altera as fotos dentro da tela de seleção de participantes; não ativa a movimentação nem a gravação.'),
                 ),
-                h(Switch, { value: stored.showAvatars !== false, onValueChange: value => api.jsonStorage.set({ showAvatars: value }) }),
+                h(Switch, { value: stored.showAvatars !== false, onValueChange: value => void saveSetting(api, { showAvatars: value }) }),
             ),
-            h(Text, { style: { color: '#f0b232', fontSize: 12, lineHeight: 18, marginTop: 12 } }, 'A gravação de áudio da call não faz parte deste pacote externo. No código atual do Valenced, a captura de AudioTrack depende de um componente nativo interno e não pode ser fornecida por este plugin de repositório sem uma versão nativa compilada e compatível.'),
+            h(View, { style: { marginTop: 18, padding: 12, borderRadius: 10, backgroundColor: '#20242c' } },
+                h(Text, { style: styles.settingTitle }, 'Diagnóstico de integração'),
+                h(Text, { style: styles.settingText }, `Estado: ${diag.started ? 'plugin iniciado' : 'aguardando inicialização'}`),
+                h(Text, { style: styles.settingText }, `Componentes de canais encontrados: ${diag.channelModules.length}`),
+                h(Text, { style: styles.settingText }, `Componentes de perfil/mensagem encontrados: ${diag.contextModules.length}`),
+                h(Text, { style: styles.settingText }, `Menus encontrados: ${diag.menuModules.length}`),
+                diag.errors.length
+                    ? h(Text, { style: { color: '#f0a5a5', fontSize: 12, lineHeight: 18, marginBottom: 10 } }, `Último erro: ${diag.errors[diag.errors.length - 1]}`)
+                    : h(Text, { style: styles.settingText }, 'Nenhum erro registrado. Zero componentes encontrados significa que os nomes internos do Discord não coincidem com esta versão.'),
+                h(Pressable, { onPress: copyDiagnostics, style: [styles.button, styles.cancelButton] },
+                    h(Text, { style: styles.cancelText }, 'Copiar diagnóstico'),
+                ),
+            ),
+            h(Text, { style: { color: colors.subtle, fontSize: 11, lineHeight: 17, marginTop: 12 } }, 'Para testar: mantenha pressionado um canal de voz. Para copiar warn, abra o menu de contexto do perfil ou de uma mensagem. Se nada aparecer, envie o diagnóstico acima. Esta versão ainda não contém o gravador nativo de áudio.'),
         )
     }
 
     return {
         default: {
-            jsonStorage: { default: DEFAULTS },
+            jsonStorage: { load: true, default: DEFAULTS },
             start(api) {
                 pluginApi = api
                 installPatches(api)
