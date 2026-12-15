@@ -1,0 +1,78 @@
+name: Build Call Tools plugin
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build-tools
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install Kotlin compiler
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\kotlin.zip"
+          curl.exe -L --fail -o $zip "https://github.com/JetBrains/kotlin/releases/download/v2.4.10/kotlin-compiler-2.4.10.zip"
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\kotlinc" -Force
+          "$env:RUNNER_TEMP\kotlinc\kotlinc\bin" >> $env:GITHUB_PATH
+          "KOTLINC_HOME=$env:RUNNER_TEMP\kotlinc\kotlinc" >> $env:GITHUB_ENV
+
+      - uses: oven-sh/setup-bun@v2
+
+      # Bun (not npm): npm packs the @valenced/types git dependency honoring
+      # its "files" field, which drops every .d.ts and breaks typecheck.
+      - name: Install JS dependencies
+        run: bun install
+
+      - name: Build plugin-cli dist if prepare was blocked
+        shell: pwsh
+        run: |
+          if (!(Test-Path node_modules/@valenced/plugin-cli/dist/main.js)) {
+            Push-Location node_modules/@valenced/plugin-cli
+            node ../../typescript/bin/tsc -p tsconfig.json
+            Pop-Location
+          }
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: TypeScript tests
+        run: npm run test:ts
+
+      - name: Build JS bundle
+        run: npm run build:js
+
+      - name: Recorder JVM tests
+        shell: pwsh
+        run: ./scripts/test-native.ps1
+
+      - name: Build native plugin jar
+        shell: pwsh
+        run: ./scripts/build-native.ps1
+
+      - name: Package release zip and index
+        run: node scripts/package.mjs
+
+      - name: Upload release zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Call-Tools-Plugin
+          path: releases/*.zip

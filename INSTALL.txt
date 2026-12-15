@@ -1,13 +1,30 @@
-PASSO A PASSO
+CALL TOOLS — INSTALAÇÃO PELO VALENCED
 
-1) Extraia este ZIP.
-2) Envie index.json, README.md, INSTALL.txt, plugin-src/ e releases/ para um repositório público no GitHub.
-3) Em index.json, troque SEU_USUARIO/SEU_REPOSITORIO nas URLs pelos dados do seu repositório.
-4) Faça commit/push.
-5) No Valenced > Configurações > Plugins > Repositórios, adicione:
-   https://raw.githubusercontent.com/SEU_USUARIO/SEU_REPOSITORIO/main/index.json
-6) Atualize o repositório, encontre Call Tools e instale.
+1) Abra o Valenced.
+2) Vá em Configurações > Plugins > Repositórios.
+3) Adicione a URL raw do índice deste repositório:
 
-NÃO adicione a URL da página github.com/... do repositório. O campo precisa receber a URL raw do index.json.
+   https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/index.json
 
-O pacote contém as ferramentas de mover participantes e Copiar warn. A gravação de áudio via AudioTrack exige um módulo nativo interno que não faz parte de um plugin JS externo importável.
+4) Atualize o repositório.
+5) Procure "Call Tools" e instale.
+6) Ative o plugin. Se o Valenced pedir para recarregar o Discord, confirme.
+
+USO RÁPIDO
+
+- Gravar: entre numa call e pressione REC na barra de controles.
+  STOP finaliza e salva o WAV. Em Configurações > Call Tools há
+  "Exportar player" (arquivo HTML com avatares e eventos de fala).
+- Mover pessoas: pressione e segure um canal de voz > Mover participantes >
+  marque as pessoas > Escolher destino > Mover um por um.
+- Copiar warn: três pontinhos do perfil ou menu de pressionar-e-segurar de
+  uma mensagem > Copiar warn. Copia "s!warn ID_DO_AUTOR".
+
+OBSERVAÇÕES
+
+- A gravação é mixada (todos numa faixa só) e pode falhar se o Discord
+  mudar a rota de áudio; o Diagnóstico nas configurações mostra o estado
+  real do capturador.
+- Não grave sem o consentimento de quem está na call.
+- Mover participantes exige as permissões MOVE_MEMBERS e de conexão no
+  destino.

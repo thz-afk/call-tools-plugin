@@ -5,10 +5,10 @@
   "plugins": {
     "dev.valenced.call-tools": {
       "name": "Call Tools",
-      "description": "Movimentação sequencial entre calls, Copiar warn e preferências persistentes com diagnóstico de integração.",
-      "author": "Community plugin (unofficial)",
+      "description": "Gravação de chamada com exportação WAV e player HTML, movimentação sequencial de participantes entre calls e Copiar warn.",
+      "author": "thz-afk (https://github.com/thz-afk \"GitHub\")",
       "channels": {
-        "latest": "0.1.1"
+        "latest": "0.2.0"
       },
       "versions": {
         "0.1.1": {
@@ -18,6 +18,19 @@
           "dependencies": {
             "valenced.api": {
               "version": "*"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        },
+        "0.2.0": {
+          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.0.zip",
+          "sha256": "1aa879a09a4389428160176f48d8124da380cca9df919e510bd43e1cc06fd92c",
+          "size": 82712,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
             },
             "discord": {
               "version": "*"
