@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "dev.valenced.call-tools",
+  "name": "Call Tools",
+  "description": "Selecione participantes em uma call para movê-los individualmente e copie s!warn com o ID pelo menu de perfil ou mensagem.",
+  "author": "Community plugin (unofficial)",
+  "version": "0.1.0",
+  "dependencies": {
+    "valenced.api": { "version": "*" },
+    "discord": { "version": "*" }
+  },
+  "dist": {
+    "script": "dist/plugin.js"
+  }
+}

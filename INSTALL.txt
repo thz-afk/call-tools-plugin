@@ -1,0 +1,13 @@
+PASSO A PASSO
+
+1) Extraia este ZIP.
+2) Envie index.json, README.md, INSTALL.txt, plugin-src/ e releases/ para um repositório público no GitHub.
+3) Em index.json, troque SEU_USUARIO/SEU_REPOSITORIO nas URLs pelos dados do seu repositório.
+4) Faça commit/push.
+5) No Valenced > Configurações > Plugins > Repositórios, adicione:
+   https://raw.githubusercontent.com/SEU_USUARIO/SEU_REPOSITORIO/main/index.json
+6) Atualize o repositório, encontre Call Tools e instale.
+
+NÃO adicione a URL da página github.com/... do repositório. O campo precisa receber a URL raw do index.json.
+
+O pacote contém as ferramentas de mover participantes e Copiar warn. A gravação de áudio via AudioTrack exige um módulo nativo interno que não faz parte de um plugin JS externo importável.
