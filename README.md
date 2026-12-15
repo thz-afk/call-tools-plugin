@@ -8,7 +8,7 @@ Este repositório contém **somente o plugin externo Call Tools** e o índice qu
 - Marque uma ou mais pessoas, escolha outro canal de voz e confirme **Mover um por um**.
 - O plugin envia uma requisição por participante, verifica se a pessoa ainda está na call de origem e interrompe o lote se o Discord responder com falta de permissão.
 - Nos menus de perfil e de mensagem, **Copiar warn** copia `s!warn ID` para a área de transferência.
-- A configuração permite ocultar/mostrar avatares.
+- A configuração permite ocultar/mostrar avatares, guarda preferências persistentes e mostra o **Diagnóstico de integração** com botão de copiar o relatório.
 
 ## Instalar pelo repositório do Valenced
 
@@ -32,7 +32,7 @@ Este é um **plugin externo JS** usando o formato `manifest.json` + `dist.script
 
 ## Arquivo do plugin
 
-- Artefato instalável: `releases/Call-Tools-Plugin-0.1.0.zip`
+- Artefato instalável: `releases/Call-Tools-Plugin-0.1.1.zip`
 - Manifesto e código-fonte: `plugin-src/`
 - Índice do repositório: `index.json`
 
