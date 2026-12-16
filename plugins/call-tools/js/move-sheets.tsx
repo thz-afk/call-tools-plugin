@@ -317,7 +317,7 @@ export function MoveSheet({
 		participants.find(p => p.id === userId)?.name ?? userId
 
 	return (
-		<Design.ActionSheet scrollable startExpanded>
+		<Design.BottomSheet scrollable startExpanded>
 			<View style={styles.container}>
 				{screen === 'members' && (
 					<>
@@ -570,7 +570,7 @@ export function MoveSheet({
 					</>
 				)}
 			</View>
-		</Design.ActionSheet>
+		</Design.BottomSheet>
 	)
 }
 

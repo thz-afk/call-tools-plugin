@@ -1,4 +1,4 @@
-// Static source checks for Call Tools 0.2.6 (adapted from the source-update
+// Static source checks for Call Tools 0.2.7 (adapted from the source-update
 // package to this repository's plugins/call-tools layout).
 // Usage: node scripts/verify-calltools.mjs
 
@@ -12,7 +12,7 @@ const pluginDir = join(root, 'plugins/call-tools')
 const read = rel => readFileSync(join(pluginDir, rel), 'utf8')
 
 const manifest = JSON.parse(read('manifest.json'))
-assert.equal(manifest.version, '0.2.6', 'manifest version must be 0.2.6')
+assert.equal(manifest.version, '0.2.7', 'manifest version must be 0.2.7')
 assert.equal(manifest.dist?.script, 'index.js')
 assert.equal(manifest.dist?.android?.path, 'plugin.jar')
 assert.equal(
@@ -24,7 +24,7 @@ assert.ok(
 	'valenced.api dependency missing',
 )
 assert.ok(manifest.dependencies?.discord, 'discord dependency missing')
-console.log('PASS manifest 0.2.6 hybrid dist')
+console.log('PASS manifest 0.2.7 hybrid dist')
 
 const sources = {
 	index: read('js/index.tsx'),
@@ -50,6 +50,16 @@ const checks = [
 		'Scrollable sheet (no nested ScrollView)',
 		sources.moveSheets,
 		/scrollable startExpanded/,
+	],
+	[
+		'BottomSheet classic container',
+		sources.moveSheets,
+		/Design\.BottomSheet/,
+	],
+	[
+		'First-audio-bytes verification',
+		sources.recorder,
+		/recorder\.firstBytes/,
 	],
 	[
 		'App context fallback (ActivityThread)',
@@ -122,7 +132,7 @@ for (const forbidden of [
 }
 console.log('PASS inline move flow removed')
 
-const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.6.zip')
+const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.7.zip')
 if (existsSync(zipPath)) {
 	console.log(`PASS release zip present: ${zipPath}`)
 } else {

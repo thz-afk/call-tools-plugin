@@ -20,6 +20,7 @@ import {
 	addDiagnosticError,
 	diagnostics,
 	getSettings,
+	markHook,
 	PLUGIN_ID,
 	recorderUi,
 	recordSpeakingEvent,
@@ -323,6 +324,30 @@ export async function startRecording(channelId: string): Promise<boolean> {
 			kotlinState: 'ok (recording.start)',
 			captureHook: summarizeStatus(started as NativeStatus),
 		})
+		// A created session is not proof of audio: verify real samples arrive
+		// before the UI treats the recording as actually capturing.
+		setTimeout(() => {
+			void (async () => {
+				if (recorderUi.state !== 'recording' || !recorderUi.session)
+					return
+				try {
+					const status = await callNativeMethod(STATUS, [])
+					const total =
+						Number(status.webRtcCapturedBytes ?? 0) +
+						Number(status.capturedBytes ?? 0) +
+						Number(status.microphoneCapturedBytes ?? 0)
+					if (total > 0) {
+						markHook('recorder.firstBytes', 'received')
+						updateDiagnostics({ recorderSamples: String(total) })
+					} else {
+						markHook('recorder.firstBytes', 'no samples yet')
+						setRecorderUi({
+							detail: 'Sessão iniciada, mas nenhuma amostra de áudio chegou ainda. Confira se você está conectado à call e fale por alguns segundos.',
+						})
+					}
+				} catch {}
+			})()
+		}, 2500)
 		toast('Gravação iniciada.', 'success')
 		return true
 	} catch (error) {
@@ -878,6 +903,7 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 						Áudio remoto (WebRTC decodificado quando disponível;
 						saída como fallback) e microfone observado do Discord.
 						{nativeLine ? `\n${nativeLine}` : ''}
+						{recorderUi.detail ? `\n${recorderUi.detail}` : ''}
 					</Text>
 				) : null}
 				{state === 'preparing' ? (

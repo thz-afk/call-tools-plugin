@@ -60,11 +60,7 @@ export default function SettingsComponent({
 				captureHook: `webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} audiotrack=${status.hookedMethods ?? 0} micRead=${status.microphoneReadHooks ?? 0}`,
 				recorderState: status.recording ? 'recording' : 'idle',
 				recorderSamples: String(status.capturedBytes ?? 0),
-				recorderFormat:
-					status.webRtcTrackInventory?.length ||
-					status.trackInventory?.length
-						? `${(status.webRtcTrackInventory?.length ?? 0) + (status.trackInventory?.length ?? 0)} trilha(s) inventariada(s)`
-						: 'unknown',
+				recorderFormat: `webrtc ${status.webRtcCapturedBytes ?? 0}B · fallback ${status.capturedBytes ?? 0}B · mic ${status.microphoneCapturedBytes ?? 0}B`,
 				version: formatVersion({ plugin } as Props['api']),
 			})
 		} catch (error) {

@@ -4,7 +4,7 @@
 	"name": "Call Tools",
 	"description": "Gravador híbrido de chamadas com MP4 sincronizado, movimentação inline, alertas de tickets e Copiar warn.",
 	"author": "thz-afk (https://github.com/thz-afk \"GitHub\")",
-	"version": "0.2.6",
+	"version": "0.2.7",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"
