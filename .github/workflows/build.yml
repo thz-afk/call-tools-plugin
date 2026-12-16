@@ -108,13 +108,22 @@ jobs:
       - name: Build native plugin jar (DEX)
         shell: pwsh
         run: |
-          ./scripts/build-native.ps1 2>&1 | Tee-Object -FilePath build-native.log
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content build-native.log -Tail 25 | ForEach-Object {
-              $msg = $_ -replace '[^[:print:]]','' -replace ',',' '
-              Write-Host "::error title=DEX build failed::$msg"
+          $failed = $false
+          try {
+            ./scripts/build-native.ps1 2>&1 | Tee-Object -FilePath build-native.log
+          } catch {
+            $failed = $true
+            $msg = ($_.Exception.Message -replace '[^[:print:]]','' -replace ',',' ')
+            Write-Host "::error title=DEX build threw::$msg"
+          }
+          if ($failed -or $LASTEXITCODE -ne 0) {
+            if (Test-Path build-native.log) {
+              Get-Content build-native.log -Tail 25 | ForEach-Object {
+                $msg = $_ -replace '[^[:print:]]','' -replace ',',' '
+                if ($msg.Trim().Length -gt 0) { Write-Host "::error title=DEX build failed::$msg" }
+              }
             }
-            exit $LASTEXITCODE
+            exit 1
           }
 
       - name: Upload native build log on failure
