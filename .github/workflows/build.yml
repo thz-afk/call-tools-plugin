@@ -118,6 +118,10 @@ jobs:
           }
           if ($failed -or $LASTEXITCODE -ne 0) {
             if (Test-Path build-native.log) {
+              Get-Content build-native.log -Head 30 | ForEach-Object {
+                $msg = $_ -replace '[^[:print:]]','' -replace ',',' '
+                if ($msg.Trim().Length -gt 0) { Write-Host "::warning title=DEX log head::$msg" }
+              }
               Get-Content build-native.log -Tail 25 | ForEach-Object {
                 $msg = $_ -replace '[^[:print:]]','' -replace ',',' '
                 if ($msg.Trim().Length -gt 0) { Write-Host "::error title=DEX build failed::$msg" }
