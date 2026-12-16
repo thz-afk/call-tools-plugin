@@ -525,7 +525,7 @@ export default plugin<{ jsonStorage: Settings }>({
 				)
 				updateDiagnostics({
 					kotlinState: 'ok (recording.status)',
-					captureHook: `webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} audiotrack=${status.hookedMethods ?? 0} micRead=${status.microphoneReadHooks ?? 0}`,
+					captureHook: `webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} audiotrack=${status.hookedMethods ?? 0} micRead=${status.microphoneReadHooks ?? 0}${status.webRtcDiscoveryError ? ` | webrtc erro: ${status.webRtcDiscoveryError}` : ''}${status.hasApplicationContext === false ? ' | sem contexto do app' : ''}`,
 					recorderState: status.recording ? 'recording' : 'idle',
 					recorderSamples: String(status.capturedBytes ?? 0),
 				})

@@ -247,6 +247,25 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         appContext = context
     }
 
+    /**
+     * Falls back to ActivityThread.currentApplication() when the host never
+     * fired withAppContext (observed on device when the plugin is enabled
+     * after the app is already running). Runs inside the host process, so
+     * the Application instance is always reachable this way.
+     */
+    private fun resolveAppContext(): Context? {
+        appContext?.let { return it }
+        val resolved = runCatching {
+            val threadClass = Class.forName("android.app.ActivityThread")
+            val method = threadClass.getMethod("currentApplication")
+            method.invoke(null) as? Context
+        }.getOrNull()
+        if (resolved != null) {
+            appContext = resolved.applicationContext
+        }
+        return appContext
+    }
+
     fun setHookStatus(hooked: Int, failures: Int) {
         hookedMethods = hooked
         hookFailures = failures
@@ -307,7 +326,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun start(includeNonVoice: Boolean, captureAudio: Boolean, captureLocalMic: Boolean): Map<String, Any> = synchronized(lock) {
-        check(appContext != null) { "Discord application context is not ready yet." }
+        check(resolveAppContext() != null) { "Discord application context is not ready yet." }
         check(session == null) { "A recording is already active." }
         check(hookedMethods > 0 || webRtcSinkMethodHooks > 0 || (captureLocalMic && microphoneReadHooks > 0)) {
             "Nenhum callback de áudio pronto para captura foi conectado. AudioTrack.addSink isolado não conta como captura: ainda falta observar onData, AudioTrack.write ou AudioRecord.read."
@@ -573,7 +592,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
 
     fun finish(metadataText: String): Map<String, Any> = synchronized(lock) {
         val active = session ?: error("There is no active recording.")
-        val context = appContext ?: error("Discord application context is unavailable.")
+        val context = resolveAppContext() ?: error("Discord application context is unavailable.")
         val microphone = microphoneSession
         val extraTracks = additionalTrackSessions.toMap()
         val webRtcTracks = webRtcSessions.toMap()

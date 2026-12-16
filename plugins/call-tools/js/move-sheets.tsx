@@ -1,7 +1,7 @@
 import { ActionSheetActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Image, Pressable, ScrollView, Text, View } from 'react-native'
+import { Image, Pressable, Text, View } from 'react-native'
 import {
 	canWithPermission,
 	channelGuildId,
@@ -317,7 +317,7 @@ export function MoveSheet({
 		participants.find(p => p.id === userId)?.name ?? userId
 
 	return (
-		<Design.ActionSheet>
+		<Design.ActionSheet scrollable startExpanded>
 			<View style={styles.container}>
 				{screen === 'members' && (
 					<>
@@ -337,7 +337,7 @@ export function MoveSheet({
 						{loadError ? (
 							<Text style={styles.errorText}>{loadError}</Text>
 						) : null}
-						<ScrollView style={{ maxHeight: 420 }}>
+						<View>
 							{participants.map(participant => (
 								<MemberRow
 									key={participant.id}
@@ -346,7 +346,7 @@ export function MoveSheet({
 									onToggle={() => toggle(participant.id)}
 								/>
 							))}
-						</ScrollView>
+						</View>
 						<SheetRecorderSection channelId={sourceChannelId} />
 						<View style={styles.buttons}>
 							<Pressable
@@ -392,7 +392,7 @@ export function MoveSheet({
 								{destinationsError}
 							</Text>
 						) : null}
-						<ScrollView style={{ maxHeight: 420 }}>
+						<View>
 							{destinations.map(destination => {
 								const isConfirming =
 									confirmDestination?.id === destination.id
@@ -479,7 +479,7 @@ export function MoveSheet({
 									</View>
 								)
 							})}
-						</ScrollView>
+						</View>
 						<View style={styles.buttons}>
 							<Pressable
 								style={[styles.button, styles.cancelButton]}
@@ -504,7 +504,7 @@ export function MoveSheet({
 						<Text style={styles.title}>
 							{moving ? 'Movendo participante...' : 'Resultado'}
 						</Text>
-						<ScrollView style={{ maxHeight: 420 }}>
+						<View>
 							{results.map(result => (
 								<View
 									key={result.userId}
@@ -531,7 +531,7 @@ export function MoveSheet({
 							{!results.length ? (
 								<Text style={styles.hint}>Movendo...</Text>
 							) : null}
-						</ScrollView>
+						</View>
 						{moving ? (
 							<View style={styles.buttons}>
 								<Pressable

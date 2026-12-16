@@ -8,7 +8,7 @@
       "description": "Gravador híbrido de chamadas com MP4 sincronizado, movimentação inline, alertas de tickets e Copiar warn.",
       "author": "thz-afk (https://github.com/thz-afk \"GitHub\")",
       "channels": {
-        "latest": "0.2.5"
+        "latest": "0.2.6"
       },
       "versions": {
         "0.1.1": {
@@ -67,6 +67,19 @@
           "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.5.zip",
           "sha256": "1a62b930a348647f56e5d5335174e7987af10b49e741c9f0ffa9b3010aa24581",
           "size": 146961,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        },
+        "0.2.6": {
+          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.6.zip",
+          "sha256": "3f19afd630093ac260e8fee0d612839c9a714af57a3d16c80b475b7551da7a70",
+          "size": 147394,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"
