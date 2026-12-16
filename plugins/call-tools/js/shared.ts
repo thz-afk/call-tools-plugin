@@ -1,5 +1,7 @@
 import {
 	copyBoundedArray,
+	hasOwn,
+	hostProp,
 	isDiscordSnowflake,
 	isRecord,
 	ownValue,
@@ -339,14 +341,13 @@ export function addDiagnosticError(area: string, error: unknown): string {
 	let message = 'unknown error'
 	try {
 		if (error instanceof Error) {
-			const candidate = ownValue(error, 'message')
+			const candidate = hostProp(error, 'message')
 			if (typeof candidate === 'string')
 				message = candidate.slice(0, 4096)
-		} else if (
-			isRecord(error) &&
-			typeof ownValue(error, 'message') === 'string'
-		) {
-			message = (ownValue(error, 'message') as string).slice(0, 4096)
+		} else if (error && typeof error === 'object') {
+			const candidate = hostProp(error, 'message')
+			if (typeof candidate === 'string')
+				message = candidate.slice(0, 4096)
 		} else if (typeof error === 'string') message = error.slice(0, 4096)
 	} catch {
 		message = 'unreadable error'
@@ -510,14 +511,17 @@ function parseNativeMetricRows(
 		throw new Error(
 			'Resposta nativa contém uma lista de métricas inválida.',
 		)
-	const allowedNumbers = new Set([
+	const allowedSignedIntegers = new Set([
 		'identity',
 		'usage',
 		'contentType',
-		'sampleRate',
-		'channels',
 		'encoding',
 		'audioSessionId',
+		'source',
+	])
+	const allowedNumbers = new Set([
+		'sampleRate',
+		'channels',
 		'writeCalls',
 		'acceptedWrites',
 		'rejectedWrites',
@@ -530,7 +534,6 @@ function parseNativeMetricRows(
 		'lastFrameNanos',
 		'peakSample',
 		'rms',
-		'source',
 		'readCalls',
 		'capturedBytes',
 		'rejectedReads',
@@ -544,6 +547,13 @@ function parseNativeMetricRows(
 			string,
 			unknown
 		>
+		for (const key of allowedSignedIntegers) {
+			const field = ownValue(item, key)
+			if (field === undefined) continue
+			if (typeof field !== 'number' || !Number.isSafeInteger(field))
+				throw new Error(`Métrica nativa inválida: ${key}`)
+			result[key] = field
+		}
 		for (const key of allowedNumbers) {
 			const field = ownValue(item, key)
 			if (field === undefined) continue
@@ -613,16 +623,27 @@ export function parseNativeStartResult(value: unknown): NativeStartResult {
 	if (typeof started !== 'boolean')
 		throw new Error('Resposta recording.start sem estado explícito.')
 	const parsed: NativeStartResult = { ...parseNativeStatus(value), started }
-	for (const key of ['startedAt', 'startedElapsedRealtimeNanos'] as const) {
-		const field = ownValue(value, key)
-		if (field === undefined) continue
+	const startedAt = ownValue(value, 'startedAt')
+	if (startedAt !== undefined) {
 		if (
-			typeof field !== 'number' ||
-			!Number.isSafeInteger(field) ||
-			field <= 0
+			typeof startedAt !== 'number' ||
+			!Number.isSafeInteger(startedAt) ||
+			startedAt <= 0
 		)
-			throw new Error(`Campo nativo inválido: ${key}`)
-		parsed[key] = field
+			throw new Error('Campo nativo inválido: startedAt')
+		parsed.startedAt = startedAt
+	}
+	const startedElapsed = ownValue(value, 'startedElapsedRealtimeNanos')
+	if (startedElapsed !== undefined) {
+		if (
+			typeof startedElapsed !== 'number' ||
+			!Number.isFinite(startedElapsed) ||
+			startedElapsed <= 0
+		)
+			throw new Error(
+				'Campo nativo inválido: startedElapsedRealtimeNanos',
+			)
+		parsed.startedElapsedRealtimeNanos = startedElapsed
 	}
 	const status = ownValue(value, 'status')
 	if (status !== undefined) {
@@ -818,6 +839,10 @@ function parseRecorderUiResult(value: unknown): NativeStopResult | null {
 	for (const key of ['fileName', 'videoFileName'] as const) {
 		const field = ownValue(value, key)
 		if (field === undefined) continue
+		if (key === 'videoFileName' && field === '') {
+			parsed.videoFileName = ''
+			continue
+		}
 		if (
 			typeof field !== 'string' ||
 			!/^[A-Za-z0-9_-]{1,96}\.(?:zip|mp4)$/.test(field)
@@ -828,6 +853,10 @@ function parseRecorderUiResult(value: unknown): NativeStopResult | null {
 	for (const key of ['uri', 'videoUri'] as const) {
 		const field = ownValue(value, key)
 		if (field === undefined || field === null) continue
+		if (key === 'videoUri' && field === '') {
+			parsed.videoUri = ''
+			continue
+		}
 		if (
 			typeof field !== 'string' ||
 			field.length > 2048 ||
@@ -855,8 +884,8 @@ export function setRecorderUi(patch: unknown) {
 	let includesSession = false
 	let hasResult = false
 	try {
-		includesSession = Object.hasOwn(patch, 'session')
-		hasResult = Object.hasOwn(patch, 'result')
+		includesSession = hasOwn(patch, 'session')
+		hasResult = hasOwn(patch, 'result')
 	} catch {
 		addDiagnosticError(
 			'Recorder UI',

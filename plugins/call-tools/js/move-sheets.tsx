@@ -10,6 +10,7 @@ import {
 	getCurrentUserId,
 	getGuildVoiceChannels,
 	getVoiceParticipants,
+	isVoiceChannelRecord,
 	isVoiceChannelType,
 	PERMISSION_CONNECT,
 	PERMISSION_MOVE_MEMBERS,
@@ -18,9 +19,11 @@ import {
 } from './discord'
 import { moveMembersSequentially } from './pure/move-logic'
 import {
-	isBoundedControlButtonList,
+	cloneControlButtonWithX,
+	hostProp,
 	isDiscordSnowflake,
 	safeDisplayText,
+	snapshotHostControlButtons,
 } from './pure/validation'
 import { currentVoiceChannelId, SheetRecorderSection } from './recorder'
 import { getSettings, markHook } from './shared'
@@ -318,7 +321,7 @@ export function MoveSheet({
 			!sourceRecord ||
 			channelGuildId(destinationRecord) !== effectiveGuildId ||
 			channelGuildId(sourceRecord) !== effectiveGuildId ||
-			!isVoiceChannelType(destinationRecord.type)
+			!isVoiceChannelRecord(destinationRecord)
 		) {
 			toast(
 				'Não foi possível validar a origem e o destino no mesmo servidor.',
@@ -371,7 +374,7 @@ export function MoveSheet({
 								effectiveGuildId &&
 							channelGuildId(currentDestination) ===
 								effectiveGuildId &&
-							isVoiceChannelType(currentDestination.type) &&
+							isVoiceChannelRecord(currentDestination) &&
 							canWithPermission(
 								PERMISSION_MOVE_MEMBERS,
 								currentSource,
@@ -809,7 +812,7 @@ export function openMovePicker(source: MoveSource): boolean {
 	if (
 		!record ||
 		channelGuildId(record) !== source.guildId ||
-		!isVoiceChannelType(record.type)
+		!isVoiceChannelRecord(record)
 	) {
 		markHook('move.open', 'source channel not validated')
 		toast('Não consegui validar o canal de voz de origem.', 'critical')
@@ -851,7 +854,7 @@ export function openMovePickerFromCurrentCall(): boolean {
 	}
 	return openMovePicker({
 		id: channelId,
-		name: String(record.name ?? channelId),
+		name: String(hostProp(record, 'name') ?? channelId),
 		guildId: channelGuildId(record),
 	})
 }
@@ -906,40 +909,57 @@ export function MoveModeButton({
 export function insertMoveButton(
 	buttons: ControlButtonDescriptor[],
 ): ControlButtonDescriptor[] {
-	if (!isBoundedControlButtonList(buttons, 64)) return buttons
-	if (buttons.some(b => b.key === MOVE_BUTTON_KEY)) return buttons
+	const list = snapshotHostControlButtons(buttons, 64) as
+		| ControlButtonDescriptor[]
+		| null
+	if (!list) return buttons
+	if (list.some(b => hostProp(b, 'key') === MOVE_BUTTON_KEY)) return buttons
 	if (
-		!buttons.some(
-			b => typeof b.key === 'string' && b.key.startsWith('connected-'),
-		)
+		!list.some(b => {
+			const k = hostProp(b, 'key')
+			return typeof k === 'string' && k.startsWith('connected-')
+		})
 	)
 		return buttons
 
-	const anchorIndex = buttons.findIndex(b =>
+	const anchorIndex = list.findIndex(b =>
 		[
 			'connected-rec',
 			'connected-mic',
 			'connected-ptt',
 			'connected-video',
-		].includes(b.key as string),
+		].includes(String(hostProp(b, 'key') ?? '')),
 	)
 	const anchorPos = Math.max(anchorIndex, 0)
-	const anchor = buttons[anchorPos]
-	const width = anchor?.width && anchor.width > 0 ? anchor.width : 48
-	const height = anchor?.height && anchor.height > 0 ? anchor.height : width
+	const anchor = list[anchorPos]
+	const anchorWidth = hostProp(anchor, 'width')
+	const anchorHeight = hostProp(anchor, 'height')
+	const anchorX = hostProp(anchor, 'x')
+	const anchorY = hostProp(anchor, 'y')
+	const width =
+		typeof anchorWidth === 'number' && anchorWidth > 0 ? anchorWidth : 48
+	const height =
+		typeof anchorHeight === 'number' && anchorHeight > 0
+			? anchorHeight
+			: width
 
 	let gap = 8
-	const byX = [...buttons].sort((a, b) => (a.x ?? 0) - (b.x ?? 0))
+	const byX = [...list].sort(
+		(a, b) => Number(hostProp(a, 'x') ?? 0) - Number(hostProp(b, 'x') ?? 0),
+	)
 	for (let i = 0; i + 1 < byX.length; i++) {
 		const current = byX[i]
 		const next = byX[i + 1]
+		const cw = hostProp(current, 'width')
+		const cx = hostProp(current, 'x')
+		const nx = hostProp(next, 'x')
 		if (
-			current.width &&
-			current.width > 0 &&
-			next.x !== undefined &&
-			current.x !== undefined
+			typeof cw === 'number' &&
+			cw > 0 &&
+			typeof nx === 'number' &&
+			typeof cx === 'number'
 		) {
-			const value = next.x - (current.x + current.width)
+			const value = nx - (cx + cw)
 			if (value > 0 && value < 64) {
 				gap = value
 				break
@@ -947,22 +967,27 @@ export function insertMoveButton(
 		}
 	}
 
+	const baseX = typeof anchorX === 'number' ? anchorX : 0
+	const baseY = typeof anchorY === 'number' ? anchorY : 0
 	const descriptor: ControlButtonDescriptor = {
 		type: 'icon-normal',
 		key: MOVE_BUTTON_KEY,
 		width,
 		height,
-		x: (anchor?.x ?? 0) + width + gap,
-		y: anchor?.y ?? 0,
+		x: baseX + width + gap,
+		y: baseY,
 		render: (key: string) => (
 			<MoveModeButton key={key} descriptor={descriptor} />
 		),
 	}
-	const shifted = buttons.map((button, index) =>
-		index > anchorPos
-			? { ...button, x: (button.x ?? 0) + width + gap }
-			: button,
-	)
+	const shifted = list.map((button, index) => {
+		if (index <= anchorPos) return button
+		const bx = hostProp(button, 'x')
+		return cloneControlButtonWithX(
+			button,
+			(typeof bx === 'number' ? bx : 0) + width + gap,
+		)
+	})
 	shifted.splice(anchorPos + 1, 0, descriptor)
 	return shifted
 }

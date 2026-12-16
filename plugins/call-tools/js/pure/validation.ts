@@ -17,6 +17,14 @@ export function isDiscordSnowflake(value: unknown): value is string {
 	)
 }
 
+const BLOCKED_HOST_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/** Hermes-safe own-property check without relying on ES2022 Object.hasOwn. */
+export function hasOwn(target: object, key: PropertyKey): boolean {
+	// biome-ignore lint/suspicious/noPrototypeBuiltins: Hermes compatibility for environments without Object.hasOwn
+	return Object.prototype.hasOwnProperty.call(target, key)
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	if (typeof value !== 'object' || value === null || Array.isArray(value))
 		return false
@@ -33,7 +41,7 @@ export function ownValue(value: unknown, key: string): unknown {
 	try {
 		const descriptor = Object.getOwnPropertyDescriptor(value, key)
 		// Do not invoke attacker-controlled getters while validating a boundary.
-		if (!descriptor || !Object.hasOwn(descriptor, 'value')) return undefined
+		if (!descriptor || !hasOwn(descriptor, 'value')) return undefined
 		return descriptor.value
 	} catch {
 		return undefined
@@ -52,7 +60,7 @@ export function readDataMethod(
 		for (let depth = 0; current && depth <= maxPrototypeDepth; depth++) {
 			const descriptor = Object.getOwnPropertyDescriptor(current, key)
 			if (descriptor) {
-				return Object.hasOwn(descriptor, 'value') &&
+				return hasOwn(descriptor, 'value') &&
 					typeof descriptor.value === 'function'
 					? (descriptor.value as (...args: unknown[]) => unknown)
 					: undefined
@@ -75,6 +83,45 @@ export function callDataMethod(
 	return Reflect.apply(method, value, args)
 }
 
+/**
+ * Reads a named property from a trusted Discord/Valenced/React host object or
+ * function (supporting Proxies, ES module getters and class prototypes) inside
+ * a try/catch boundary. Returned values must still be validated by the caller.
+ */
+export function hostProp(value: unknown, key: string): unknown {
+	if (
+		(typeof value !== 'object' && typeof value !== 'function') ||
+		value === null ||
+		BLOCKED_HOST_KEYS.has(key)
+	)
+		return undefined
+	try {
+		return (value as Record<string, unknown>)[key]
+	} catch {
+		return undefined
+	}
+}
+
+export function readHostMethod(
+	value: unknown,
+	key: string,
+): ((...args: unknown[]) => unknown) | undefined {
+	const fn = hostProp(value, key)
+	return typeof fn === 'function'
+		? (fn as (...args: unknown[]) => unknown)
+		: undefined
+}
+
+export function callHostMethod(
+	value: unknown,
+	key: string,
+	args: unknown[] = [],
+): unknown {
+	const method = readHostMethod(value, key)
+	if (!method) return undefined
+	return Reflect.apply(method, value, args)
+}
+
 /** Copies a bounded ordinary array without invoking accessors or custom iterators. */
 export function copyBoundedArray(
 	value: unknown,
@@ -93,7 +140,7 @@ export function copyBoundedArray(
 				value,
 				String(index),
 			)
-			if (!descriptor || !Object.hasOwn(descriptor, 'value')) return null
+			if (!descriptor || !hasOwn(descriptor, 'value')) return null
 			result.push(descriptor.value)
 		}
 		return result
@@ -248,4 +295,76 @@ export function isBoundedControlButtonList(
 	} catch {
 		return false
 	}
+}
+
+/**
+ * Host-compatible bounded snapshot for Discord's control-button array.
+ * Tolerates host class prototypes/React render wrappers while enforcing length,
+ * finite coordinates and prototype-control key exclusion.
+ */
+export function snapshotHostControlButtons(
+	value: unknown,
+	maxLength = 64,
+): Array<Record<string, unknown>> | null {
+	if (!Array.isArray(value) || !Number.isInteger(maxLength) || maxLength < 0)
+		return null
+	try {
+		const length = value.length
+		if (!Number.isSafeInteger(length) || length < 0 || length > maxLength)
+			return null
+		const result: Array<Record<string, unknown>> = []
+		for (let index = 0; index < length; index++) {
+			const item = value[index]
+			if (!item || typeof item !== 'object' || Array.isArray(item))
+				return null
+			for (const forbidden of BLOCKED_HOST_KEYS) {
+				if (hasOwn(item, forbidden)) return null
+			}
+			const key = hostProp(item, 'key')
+			if (
+				key !== undefined &&
+				(typeof key !== 'string' || key.length > 80)
+			)
+				return null
+			for (const field of ['width', 'height'] as const) {
+				const coordinate = hostProp(item, field)
+				if (
+					coordinate !== undefined &&
+					coordinate !== null &&
+					(typeof coordinate !== 'number' ||
+						!Number.isFinite(coordinate) ||
+						coordinate < 0 ||
+						coordinate > 1000)
+				)
+					return null
+			}
+			for (const field of ['x', 'y'] as const) {
+				const coordinate = hostProp(item, field)
+				if (
+					coordinate !== undefined &&
+					coordinate !== null &&
+					(typeof coordinate !== 'number' ||
+						!Number.isFinite(coordinate) ||
+						Math.abs(coordinate) > 10_000)
+				)
+					return null
+			}
+			result.push(item as Record<string, unknown>)
+		}
+		return result
+	} catch {
+		return null
+	}
+}
+
+export function cloneControlButtonWithX<T extends Record<string, unknown>>(
+	button: T,
+	x: number,
+): T {
+	const clone: Record<string, unknown> = {}
+	for (const key of Object.keys(button).slice(0, 64)) {
+		if (!BLOCKED_HOST_KEYS.has(key)) clone[key] = hostProp(button, key)
+	}
+	clone.x = x
+	return clone as T
 }

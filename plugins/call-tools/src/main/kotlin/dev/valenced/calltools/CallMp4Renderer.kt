@@ -73,7 +73,9 @@ internal object CallMp4Renderer {
         output.delete()
 
         val people = parsePeople(metadata.optJSONArray("participants"))
-        val speaking = parseSpeaking(metadata.optJSONArray("speakingIntervals")).groupBy { it.userId }
+        val speaking = parseSpeaking(metadata.optJSONArray("speakingIntervals"))
+            .groupBy { it.userId }
+            .mapValues { (_, list) -> list.sortedBy { it.startMs } }
         val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val videoCodec = createVideoEncoder()
@@ -362,9 +364,8 @@ internal object CallMp4Renderer {
         val raw = objectValue.opt(key) ?: return null
         if (raw !is Number) return null
         val doubleValue = raw.toDouble()
-        if (!doubleValue.isFinite() || doubleValue < 0.0 || doubleValue > Long.MAX_VALUE.toDouble()) return null
-        val result = raw.toLong()
-        return result.takeIf { it.toDouble() == doubleValue }
+        if (!doubleValue.isFinite() || doubleValue < 0.0 || doubleValue > 9_007_199_254_740_991.0) return null
+        return kotlin.math.round(doubleValue).toLong()
     }
 
     private fun containsHiddenFormatting(raw: String): Boolean = raw.any { char ->

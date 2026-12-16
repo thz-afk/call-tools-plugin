@@ -17,12 +17,14 @@ import {
 import { formatDuration } from './pure/format'
 import { PresenceTracker, speakingIntervalsArray } from './pure/timeline'
 import {
-	callDataMethod,
-	isBoundedControlButtonList,
+	callHostMethod,
+	cloneControlButtonWithX,
+	hostProp,
 	isDiscordSnowflake,
 	isRecord,
 	ownValue,
 	safeDisplayText,
+	snapshotHostControlButtons,
 } from './pure/validation'
 import {
 	addDiagnosticError,
@@ -142,7 +144,7 @@ export function useRecorderUiTick(): number {
 
 export function currentVoiceChannelId(): string | undefined {
 	try {
-		const id: unknown = callDataMethod(
+		const id: unknown = callHostMethod(
 			safeStore('SelectedChannelStore'),
 			'getVoiceChannelId',
 		)
@@ -375,7 +377,7 @@ export async function startRecording(channelId: string): Promise<boolean> {
 		const after = perfNow()
 		if (
 			typeof clockNanos !== 'number' ||
-			!Number.isSafeInteger(clockNanos) ||
+			!Number.isFinite(clockNanos) ||
 			clockNanos <= 0
 		) {
 			throw new Error('O relógio monotônico nativo não respondeu.')
@@ -548,12 +550,13 @@ function parseNativeStopResult(value: unknown): NativeStopResult {
 			throw new Error(`Campo nativo inválido: ${key}`)
 		if (typeof field === 'string') {
 			if (
-				(key === 'fileName' || key === 'videoFileName') &&
+				(key === 'fileName' ||
+					(key === 'videoFileName' && field !== '')) &&
 				!/^[A-Za-z0-9_-]{1,96}\.(?:zip|mp4)$/.test(field)
 			)
 				throw new Error(`Nome de arquivo nativo inválido: ${key}`)
 			if (
-				(key === 'uri' || key === 'videoUri') &&
+				(key === 'uri' || (key === 'videoUri' && field !== '')) &&
 				!/^(?:content|file):\/\//.test(field)
 			)
 				throw new Error(`URI nativa inválida: ${key}`)
@@ -735,37 +738,54 @@ export interface ControlButtonDescriptor {
 export function insertRecButton(
 	buttons: ControlButtonDescriptor[],
 ): ControlButtonDescriptor[] {
-	if (!isBoundedControlButtonList(buttons, 63)) return buttons
-	if (buttons.some(b => b.key === REC_BUTTON_KEY)) return buttons
+	const list = snapshotHostControlButtons(buttons, 63) as
+		| ControlButtonDescriptor[]
+		| null
+	if (!list) return buttons
+	if (list.some(b => hostProp(b, 'key') === REC_BUTTON_KEY)) return buttons
 	if (
-		!buttons.some(
-			b => typeof b.key === 'string' && b.key.startsWith('connected-'),
-		)
+		!list.some(b => {
+			const k = hostProp(b, 'key')
+			return typeof k === 'string' && k.startsWith('connected-')
+		})
 	)
 		return buttons
 
-	const micIndex = buttons.findIndex(b =>
+	const micIndex = list.findIndex(b =>
 		['connected-mic', 'connected-ptt', 'connected-video'].includes(
-			b.key as string,
+			String(hostProp(b, 'key') ?? ''),
 		),
 	)
 	const anchorIndex = Math.max(micIndex, 0)
-	const anchor = buttons[anchorIndex]
-	const width = anchor?.width && anchor.width > 0 ? anchor.width : 48
-	const height = anchor?.height && anchor.height > 0 ? anchor.height : width
+	const anchor = list[anchorIndex]
+	const anchorWidth = hostProp(anchor, 'width')
+	const anchorHeight = hostProp(anchor, 'height')
+	const anchorX = hostProp(anchor, 'x')
+	const anchorY = hostProp(anchor, 'y')
+	const width =
+		typeof anchorWidth === 'number' && anchorWidth > 0 ? anchorWidth : 48
+	const height =
+		typeof anchorHeight === 'number' && anchorHeight > 0
+			? anchorHeight
+			: width
 
 	let gap = 8
-	const byX = [...buttons].sort((a, b) => (a.x ?? 0) - (b.x ?? 0))
+	const byX = [...list].sort(
+		(a, b) => Number(hostProp(a, 'x') ?? 0) - Number(hostProp(b, 'x') ?? 0),
+	)
 	for (let i = 0; i + 1 < byX.length; i++) {
 		const current = byX[i]
 		const next = byX[i + 1]
+		const cw = hostProp(current, 'width')
+		const cx = hostProp(current, 'x')
+		const nx = hostProp(next, 'x')
 		if (
-			current.width &&
-			current.width > 0 &&
-			next.x !== undefined &&
-			current.x !== undefined
+			typeof cw === 'number' &&
+			cw > 0 &&
+			typeof nx === 'number' &&
+			typeof cx === 'number'
 		) {
-			const value = next.x - (current.x + current.width)
+			const value = nx - (cx + cw)
 			if (value > 0 && value < 64) {
 				gap = value
 				break
@@ -773,22 +793,27 @@ export function insertRecButton(
 		}
 	}
 
+	const baseX = typeof anchorX === 'number' ? anchorX : 0
+	const baseY = typeof anchorY === 'number' ? anchorY : 0
 	const descriptor: ControlButtonDescriptor = {
 		type: 'icon-normal',
 		key: REC_BUTTON_KEY,
 		width,
 		height,
-		x: (anchor?.x ?? 0) + width + gap,
-		y: anchor?.y ?? 0,
+		x: baseX + width + gap,
+		y: baseY,
 		render: (key: string) => (
 			<RecButton key={key} descriptor={descriptor} />
 		),
 	}
-	const shifted = buttons.map((button, index) =>
-		index > anchorIndex
-			? { ...button, x: (button.x ?? 0) + width + gap }
-			: button,
-	)
+	const shifted = list.map((button, index) => {
+		if (index <= anchorIndex) return button
+		const bx = hostProp(button, 'x')
+		return cloneControlButtonWithX(
+			button,
+			(typeof bx === 'number' ? bx : 0) + width + gap,
+		)
+	})
 	shifted.splice(anchorIndex + 1, 0, descriptor)
 	return shifted
 }

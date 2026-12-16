@@ -1,8 +1,8 @@
 import {
 	copyBoundedArray,
+	hostProp,
 	isDiscordSnowflake,
-	ownValue,
-	readDataMethod,
+	readHostMethod,
 	safeDisplayText,
 } from './validation.ts'
 
@@ -42,14 +42,14 @@ export interface MoveOptions {
 function errorStatus(error: unknown): number | undefined {
 	try {
 		if (!error || typeof error !== 'object') return undefined
-		const response = ownValue(error, 'response')
-		const body = ownValue(error, 'body')
-		const responseStatus = ownValue(response, 'status')
-		const responseStatusCode = ownValue(response, 'statusCode')
-		const bodyStatus = ownValue(body, 'status')
+		const response = hostProp(error, 'response')
+		const body = hostProp(error, 'body')
+		const responseStatus = hostProp(response, 'status')
+		const responseStatusCode = hostProp(response, 'statusCode')
+		const bodyStatus = hostProp(body, 'status')
 		const raw =
-			ownValue(error, 'status') ??
-			ownValue(error, 'statusCode') ??
+			hostProp(error, 'status') ??
+			hostProp(error, 'statusCode') ??
 			responseStatus ??
 			responseStatusCode ??
 			bodyStatus
@@ -67,15 +67,15 @@ function errorStatus(error: unknown): number | undefined {
 function errorMessage(error: unknown): string {
 	try {
 		if (error && typeof error === 'object') {
-			const response = ownValue(error, 'response')
-			const responseBody = ownValue(response, 'body')
-			const body = ownValue(error, 'body')
-			const nestedError = ownValue(error, 'error')
+			const response = hostProp(error, 'response')
+			const responseBody = hostProp(response, 'body')
+			const body = hostProp(error, 'body')
+			const nestedError = hostProp(error, 'error')
 			const raw =
-				ownValue(body, 'message') ??
-				ownValue(responseBody, 'message') ??
-				ownValue(nestedError, 'message') ??
-				ownValue(error, 'message')
+				hostProp(body, 'message') ??
+				hostProp(responseBody, 'message') ??
+				hostProp(nestedError, 'message') ??
+				hostProp(error, 'message')
 			if (typeof raw === 'string' && raw)
 				return safeDisplayText(raw.slice(0, 4096), 240)
 		}
@@ -103,7 +103,7 @@ function retryAfterValue(value: unknown): number | undefined {
 function getHeader(headers: unknown, name: string): string | null | undefined {
 	if (!headers || typeof headers !== 'object') return undefined
 	try {
-		const get = readDataMethod(headers, 'get')
+		const get = readHostMethod(headers, 'get')
 		if (get) {
 			const result = get.call(headers, name)
 			return result === null || typeof result === 'string'
@@ -112,7 +112,7 @@ function getHeader(headers: unknown, name: string): string | null | undefined {
 		}
 		const keys = Object.keys(headers).slice(0, 128)
 		const key = keys.find(item => item.toLowerCase() === name.toLowerCase())
-		const value = key ? ownValue(headers, key) : undefined
+		const value = key ? hostProp(headers, key) : undefined
 		return typeof value === 'string' ? value : undefined
 	} catch {
 		return undefined
@@ -125,20 +125,20 @@ function getHeader(headers: unknown, name: string): string | null | undefined {
  * when the server's wait cannot be parsed, the caller must not retry.
  */
 export function retryDelayMs(error: unknown): number | undefined {
-	const response = ownValue(error, 'response')
-	const body = ownValue(error, 'body')
-	const responseBody = ownValue(response, 'body')
+	const response = hostProp(error, 'response')
+	const body = hostProp(error, 'body')
+	const responseBody = hostProp(response, 'body')
 	const bodyRetryAfter =
-		ownValue(body, 'retry_after') ??
-		ownValue(responseBody, 'retry_after') ??
-		ownValue(error, 'retry_after') ??
-		ownValue(error, 'retryAfter')
+		hostProp(body, 'retry_after') ??
+		hostProp(responseBody, 'retry_after') ??
+		hostProp(error, 'retry_after') ??
+		hostProp(error, 'retryAfter')
 	const bodyDelay = retryAfterValue(bodyRetryAfter)
 	if (bodyDelay !== undefined) return bodyDelay
 
 	const header =
-		getHeader(ownValue(error, 'headers'), 'retry-after') ??
-		getHeader(ownValue(response, 'headers'), 'retry-after')
+		getHeader(hostProp(error, 'headers'), 'retry-after') ??
+		getHeader(hostProp(response, 'headers'), 'retry-after')
 	if (!header || header.length > 128) return undefined
 	const headerDelay = retryAfterValue(header)
 	if (headerDelay !== undefined) return headerDelay

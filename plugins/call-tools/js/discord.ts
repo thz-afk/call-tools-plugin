@@ -7,13 +7,12 @@ import { Alert } from 'react-native'
 import {
 	analyzeDisplayText,
 	buildWarnCommand,
-	callDataMethod,
+	callHostMethod,
 	copyBoundedArray,
+	hostProp,
 	isAllowedDiscordImageUrl,
 	isDiscordSnowflake,
-	isRecord,
-	ownValue,
-	readDataMethod,
+	readHostMethod,
 	safeDisplayText,
 } from './pure/validation'
 import { addDiagnosticError } from './shared'
@@ -57,6 +56,28 @@ export function isVoiceChannelType(type: unknown): boolean {
 	)
 }
 
+export function isVoiceChannelRecord(channel: unknown): boolean {
+	if (!channel || typeof channel !== 'object') return false
+	const type = hostProp(channel, 'type') ?? hostProp(channel, 'channelType')
+	if (isVoiceChannelType(type)) return true
+	try {
+		return callHostMethod(channel, 'isGuildVocal') === true
+	} catch {
+		return false
+	}
+}
+
+export function isCategoryChannelRecord(channel: unknown): boolean {
+	if (!channel || typeof channel !== 'object') return false
+	const type = hostProp(channel, 'type') ?? hostProp(channel, 'channelType')
+	if (type === 4) return true
+	try {
+		return callHostMethod(channel, 'isCategory') === true
+	} catch {
+		return false
+	}
+}
+
 type DiscordStoreName =
 	| 'AuthenticationStore'
 	| 'UserStore'
@@ -68,9 +89,23 @@ type DiscordStoreName =
 	| 'GuildStore'
 	| 'SelectedChannelStore'
 
+const ALLOWED_DISCORD_STORES = new Set<DiscordStoreName>([
+	'AuthenticationStore',
+	'UserStore',
+	'ChannelStore',
+	'GuildMemberStore',
+	'SortedVoiceStateStore',
+	'VoiceStateStore',
+	'PermissionStore',
+	'GuildStore',
+	'SelectedChannelStore',
+])
+
 export function safeStore(name: DiscordStoreName): AnyRecord | undefined {
+	if (!ALLOWED_DISCORD_STORES.has(name)) return undefined
 	try {
-		const store = ownValue(Stores, name)
+		// Stores is a Valenced Proxy that resolves lazy/uninitialized Flux stores via get().
+		const store = (Stores as AnyRecord)[name] as unknown
 		return store && typeof store === 'object'
 			? (store as AnyRecord)
 			: undefined
@@ -83,7 +118,7 @@ export function safeStore(name: DiscordStoreName): AnyRecord | undefined {
 export function getChannelRecord(channelId: string): AnyRecord | undefined {
 	if (!isDiscordSnowflake(channelId)) return undefined
 	try {
-		const record = callDataMethod(safeStore('ChannelStore'), 'getChannel', [
+		const record = callHostMethod(safeStore('ChannelStore'), 'getChannel', [
 			channelId,
 		])
 		return record && typeof record === 'object'
@@ -99,9 +134,9 @@ export function channelGuildId(channel: AnyRecord | undefined): string {
 	if (!channel || typeof channel !== 'object') return ''
 	try {
 		const guildId =
-			callDataMethod(channel, 'getGuildId') ??
-			ownValue(channel, 'guild_id') ??
-			ownValue(channel, 'guildId')
+			callHostMethod(channel, 'getGuildId') ??
+			hostProp(channel, 'guild_id') ??
+			hostProp(channel, 'guildId')
 		return isDiscordSnowflake(guildId) ? guildId : ''
 	} catch (error) {
 		reportBoundaryFailureOnce('channel-guild-id', error)
@@ -111,7 +146,7 @@ export function channelGuildId(channel: AnyRecord | undefined): string {
 
 export function getCurrentUserId(): string | undefined {
 	try {
-		const fromAuth = callDataMethod(
+		const fromAuth = callHostMethod(
 			safeStore('AuthenticationStore'),
 			'getId',
 		)
@@ -120,8 +155,8 @@ export function getCurrentUserId(): string | undefined {
 		reportBoundaryFailureOnce('current-user-auth', error)
 	}
 	try {
-		const user = callDataMethod(safeStore('UserStore'), 'getCurrentUser')
-		const id = ownValue(user, 'id')
+		const user = callHostMethod(safeStore('UserStore'), 'getCurrentUser')
+		const id = hostProp(user, 'id')
 		return isDiscordSnowflake(id) ? id : undefined
 	} catch (error) {
 		reportBoundaryFailureOnce('current-user-store', error)
@@ -154,7 +189,7 @@ export function getUserInfo(userId: string, guildId?: string): UserInfo {
 	const id = userId
 	let user: AnyRecord | undefined
 	try {
-		user = callDataMethod(safeStore('UserStore'), 'getUser', [id]) as
+		user = callHostMethod(safeStore('UserStore'), 'getUser', [id]) as
 			| AnyRecord
 			| undefined
 	} catch (error) {
@@ -164,27 +199,27 @@ export function getUserInfo(userId: string, guildId?: string): UserInfo {
 	let nick: unknown
 	if (guildId) {
 		try {
-			nick = callDataMethod(safeStore('GuildMemberStore'), 'getNick', [
+			nick = callHostMethod(safeStore('GuildMemberStore'), 'getNick', [
 				guildId,
 				id,
 			])
 			if (nick === undefined) {
-				const member = callDataMethod(
+				const member = callHostMethod(
 					safeStore('GuildMemberStore'),
 					'getMember',
 					[guildId, id],
 				)
-				nick = ownValue(member, 'nick')
+				nick = hostProp(member, 'nick')
 			}
 		} catch (error) {
 			reportBoundaryFailureOnce('member-nick', error)
 		}
 	}
 
-	const globalName = ownValue(user, 'globalName')
-	const legacyGlobalName = ownValue(user, 'global_name')
-	const username = ownValue(user, 'username')
-	const tag = ownValue(user, 'tag')
+	const globalName = hostProp(user, 'globalName')
+	const legacyGlobalName = hostProp(user, 'global_name')
+	const username = hostProp(user, 'username')
+	const tag = hostProp(user, 'tag')
 	const rawName =
 		typeof nick === 'string'
 			? nick
@@ -206,7 +241,7 @@ export function getUserInfo(userId: string, guildId?: string): UserInfo {
 
 	let avatarUrl: string | undefined
 	if (user) {
-		const getAvatarURL = readDataMethod(user, 'getAvatarURL')
+		const getAvatarURL = readHostMethod(user, 'getAvatarURL')
 		if (getAvatarURL) {
 			for (const args of [
 				[guildId ?? null, 128, true],
@@ -223,7 +258,7 @@ export function getUserInfo(userId: string, guildId?: string): UserInfo {
 				}
 			}
 		}
-		const avatar = ownValue(user, 'avatar')
+		const avatar = hostProp(user, 'avatar')
 		if (
 			!avatarUrl &&
 			typeof avatar === 'string' &&
@@ -249,27 +284,62 @@ const MAX_DISCORD_COLLECTION_ITEMS = 10_000
 
 function asBoundedArray(value: unknown): unknown[] {
 	if (!value) return []
-	if (Array.isArray(value))
-		return copyBoundedArray(value, MAX_DISCORD_COLLECTION_ITEMS) ?? []
+	if (Array.isArray(value)) {
+		const strict = copyBoundedArray(value, MAX_DISCORD_COLLECTION_ITEMS)
+		if (strict) return strict
+		const len = Math.min(value.length, MAX_DISCORD_COLLECTION_ITEMS)
+		const out: unknown[] = []
+		for (let i = 0; i < len; i++) out.push(value[i])
+		return out
+	}
 	if (typeof value !== 'object') return []
 	try {
-		// Do not call toArray(): consume the iterator incrementally with a hard cap.
-		const values = readDataMethod(value, 'values')
-		if (!values) return []
-		const iterator = Reflect.apply(values, value, [])
-		if (!iterator || typeof iterator !== 'object') return []
-		const nextMethod = readDataMethod(iterator, 'next')
-		if (!nextMethod) return []
-		const result: unknown[] = []
-		for (let index = 0; index <= MAX_DISCORD_COLLECTION_ITEMS; index++) {
-			const next = Reflect.apply(nextMethod, iterator, [])
-			const done = ownValue(next, 'done')
-			if (!next || typeof next !== 'object' || typeof done !== 'boolean')
-				return []
-			if (done) return result
-			if (index === MAX_DISCORD_COLLECTION_ITEMS) return []
-			result.push(ownValue(next, 'value'))
+		// Prefer consuming .values() incrementally with a hard cap.
+		const values = readHostMethod(value, 'values')
+		if (values) {
+			const iterator = Reflect.apply(values, value, [])
+			if (iterator && typeof iterator === 'object') {
+				const nextMethod = readHostMethod(iterator, 'next')
+				if (nextMethod) {
+					const result: unknown[] = []
+					for (
+						let index = 0;
+						index <= MAX_DISCORD_COLLECTION_ITEMS;
+						index++
+					) {
+						const next = Reflect.apply(nextMethod, iterator, [])
+						const done = hostProp(next, 'done')
+						if (
+							!next ||
+							typeof next !== 'object' ||
+							typeof done !== 'boolean'
+						)
+							break
+						if (done) return result
+						if (index === MAX_DISCORD_COLLECTION_ITEMS) return []
+						result.push(hostProp(next, 'value'))
+					}
+				}
+			}
 		}
+		const toArray = readHostMethod(value, 'toArray')
+		if (toArray) {
+			const converted = Reflect.apply(toArray, value, [])
+			if (Array.isArray(converted)) {
+				return (
+					copyBoundedArray(converted, MAX_DISCORD_COLLECTION_ITEMS) ??
+					converted.slice(0, MAX_DISCORD_COLLECTION_ITEMS)
+				)
+			}
+		}
+		// Plain map objects like VoiceStateStore.getVoiceStatesForChannel(id) -> { [userId]: state }.
+		const keys = Object.keys(value).slice(0, MAX_DISCORD_COLLECTION_ITEMS)
+		const result: unknown[] = []
+		for (const key of keys) {
+			const entry = hostProp(value, key)
+			if (entry !== undefined) result.push(entry)
+		}
+		return result
 	} catch (error) {
 		reportBoundaryFailureOnce('collection-conversion', error)
 	}
@@ -281,13 +351,13 @@ function normalizeVoiceState(
 ): { userId: string; user?: AnyRecord } | null {
 	if (!item || typeof item !== 'object') return null
 	try {
-		const nestedState = ownValue(item, 'voiceState')
+		const nestedState = hostProp(item, 'voiceState')
 		const state = nestedState ?? item
-		const nestedUser = ownValue(item, 'user')
+		const nestedUser = hostProp(item, 'user')
 		const userId =
-			ownValue(state, 'userId') ??
-			ownValue(state, 'user_id') ??
-			ownValue(nestedUser, 'id')
+			hostProp(state, 'userId') ??
+			hostProp(state, 'user_id') ??
+			hostProp(nestedUser, 'id')
 		if (!isDiscordSnowflake(userId)) return null
 		return { userId, user: nestedUser as AnyRecord | undefined }
 	} catch (error) {
@@ -305,24 +375,24 @@ export function getVoiceParticipants(
 	channel: AnyRecord,
 	showAvatars = true,
 ): VoiceParticipantInfo[] {
-	const channelId = ownValue(channel, 'id')
+	const channelId = hostProp(channel, 'id')
 	if (!isDiscordSnowflake(channelId)) return []
 	const guildId = channelGuildId(channel)
 	const attempts: Array<() => unknown> = [
 		() =>
-			callDataMethod(
+			callHostMethod(
 				safeStore('SortedVoiceStateStore'),
 				'getVoiceStatesForChannel',
 				[channel],
 			),
 		() =>
-			callDataMethod(
+			callHostMethod(
 				safeStore('SortedVoiceStateStore'),
 				'getVoiceStatesForChannel',
 				[channelId],
 			),
 		() =>
-			callDataMethod(
+			callHostMethod(
 				safeStore('VoiceStateStore'),
 				'getVoiceStatesForChannel',
 				[channelId],
@@ -381,11 +451,26 @@ export function canWithPermission(
 			return false
 		const permissionStore = safeStore('PermissionStore')
 		if (!permissionStore || !channel) return undefined
-		const result = callDataMethod(permissionStore, 'can', [
-			permission,
-			channel,
-		])
-		return typeof result === 'boolean' ? result : undefined
+		const canFn = readHostMethod(permissionStore, 'can')
+		if (!canFn) return undefined
+		// Newer Discord clients store permission flags as 64-bit BigInt and throw on number & bigint.
+		try {
+			const result = Reflect.apply(canFn, permissionStore, [
+				permission,
+				channel,
+			])
+			if (typeof result === 'boolean') return result
+		} catch {
+			// Fall through to BigInt flag attempt.
+		}
+		if (typeof BigInt === 'function') {
+			const bigResult = Reflect.apply(canFn, permissionStore, [
+				BigInt(permission),
+				channel,
+			])
+			if (typeof bigResult === 'boolean') return bigResult
+		}
+		return undefined
 	} catch (error) {
 		reportBoundaryFailureOnce('permission-store', error)
 		return undefined
@@ -425,9 +510,9 @@ export function getHttp(): HttpModule | undefined {
 	if (cachedHttp) return cachedHttp
 	try {
 		const [module] = lookupModule(withProps('HTTP'))
-		const http = ownValue(module, 'HTTP')
-		const get = readDataMethod(http, 'get')
-		const patch = readDataMethod(http, 'patch')
+		const http = hostProp(module, 'HTTP')
+		const get = readHostMethod(http, 'get')
+		const patch = readHostMethod(http, 'patch')
 		if (!get || !patch) return undefined
 		// Cache only the two fixed API operations used by this plugin; never
 		// expose arbitrary method-name dispatch from a module object.
@@ -468,11 +553,12 @@ export async function getGuildVoiceChannels(
 	const response: unknown = await http.HTTP.get({
 		url: `/guilds/${guildId}/channels`,
 	})
-	const responseStatus = ownValue(response, 'status')
-	const responseBody = copyBoundedArray(
-		ownValue(response, 'body'),
-		MAX_DISCORD_COLLECTION_ITEMS,
-	)
+	const responseStatus =
+		hostProp(response, 'status') ?? hostProp(response, 'statusCode')
+	const rawBody = Array.isArray(response)
+		? response
+		: hostProp(response, 'body')
+	const responseBody = copyBoundedArray(rawBody, MAX_DISCORD_COLLECTION_ITEMS)
 	if (
 		responseStatus !== undefined &&
 		(typeof responseStatus !== 'number' ||
@@ -488,15 +574,19 @@ export async function getGuildVoiceChannels(
 	const channels: VoiceDestination[] = []
 	for (const raw of responseBody) {
 		if (!raw || typeof raw !== 'object') continue
-		const id = ownValue(raw, 'id')
+		const id = hostProp(raw, 'id')
 		const responseGuildId =
-			ownValue(raw, 'guild_id') ?? ownValue(raw, 'guildId') ?? guildId
-		const type = ownValue(raw, 'type')
-		const positionRaw = ownValue(raw, 'position')
-		const userLimitRaw = ownValue(raw, 'user_limit')
-		const position = positionRaw === undefined ? 0 : positionRaw
-		const userLimit = userLimitRaw === undefined ? 0 : userLimitRaw
-		const name = ownValue(raw, 'name')
+			hostProp(raw, 'guild_id') ?? hostProp(raw, 'guildId') ?? guildId
+		const type = hostProp(raw, 'type')
+		const positionRaw = hostProp(raw, 'position')
+		const userLimitRaw = hostProp(raw, 'user_limit')
+		const position =
+			positionRaw === undefined || positionRaw === null ? 0 : positionRaw
+		const userLimit =
+			userLimitRaw === undefined || userLimitRaw === null
+				? 0
+				: userLimitRaw
+		const name = hostProp(raw, 'name')
 		if (
 			!isDiscordSnowflake(id) ||
 			responseGuildId !== guildId ||
@@ -504,11 +594,10 @@ export async function getGuildVoiceChannels(
 			!isVoiceChannelType(type)
 		)
 			continue
-		if (typeof name !== 'string' || name.length > 256) continue
 		if (
 			typeof position !== 'number' ||
 			!Number.isInteger(position) ||
-			position < 0 ||
+			position < -10_000 ||
 			position > 1_000_000
 		)
 			continue
@@ -519,9 +608,13 @@ export async function getGuildVoiceChannels(
 			userLimit > 10_000
 		)
 			continue
+		const displayName =
+			typeof name === 'string' && name.length <= 256
+				? safeDisplayText(name, 100) || id
+				: id
 		channels.push({
 			id,
-			name: safeDisplayText(name, 100),
+			name: displayName,
 			type,
 			position,
 			userLimit,
@@ -554,19 +647,19 @@ export async function patchMemberVoiceChannel(
 
 	// Some client HTTP wrappers resolve with an API error body. Parse it as
 	// untrusted data; never stringify arbitrary objects into an administrative error.
-	const nestedResponse = ownValue(response, 'response')
+	const nestedResponse = hostProp(response, 'response')
 	const body =
-		ownValue(response, 'body') ??
-		ownValue(nestedResponse, 'body') ??
+		hostProp(response, 'body') ??
+		hostProp(nestedResponse, 'body') ??
 		response
 	const statusRaw =
-		ownValue(response, 'status') ??
-		ownValue(response, 'statusCode') ??
-		ownValue(nestedResponse, 'status') ??
-		ownValue(nestedResponse, 'statusCode')
-	const bodyMessage = ownValue(body, 'message')
-	const bodyCode = ownValue(body, 'code')
-	const retryAfter = ownValue(body, 'retry_after')
+		hostProp(response, 'status') ??
+		hostProp(response, 'statusCode') ??
+		hostProp(nestedResponse, 'status') ??
+		hostProp(nestedResponse, 'statusCode')
+	const bodyMessage = hostProp(body, 'message')
+	const bodyCode = hostProp(body, 'code')
+	const retryAfter = hostProp(body, 'retry_after')
 	const hasApiError =
 		typeof bodyMessage === 'string' &&
 		bodyMessage.length <= 1024 &&
@@ -598,9 +691,12 @@ export async function patchMemberVoiceChannel(
 						retryAfter >= 0
 					? 429
 					: undefined
-		error.body = isRecord(body) ? { retry_after: retryAfter } : undefined
+		error.body =
+			body && typeof body === 'object' && retryAfter !== undefined
+				? { retry_after: retryAfter }
+				: undefined
 		const headers =
-			ownValue(response, 'headers') ?? ownValue(nestedResponse, 'headers')
+			hostProp(response, 'headers') ?? hostProp(nestedResponse, 'headers')
 		error.headers =
 			headers && typeof headers === 'object' ? headers : undefined
 		throw error
@@ -706,8 +802,8 @@ export function navigateToChannel(channelId: string): boolean {
 			const [module] = lookupModule(withProps('transitionToChannel'))
 			cachedChannelRouter = module as unknown as ChannelRouter | undefined
 		}
-		if (readDataMethod(cachedChannelRouter, 'transitionToChannel')) {
-			callDataMethod(cachedChannelRouter, 'transitionToChannel', [
+		if (readHostMethod(cachedChannelRouter, 'transitionToChannel')) {
+			callHostMethod(cachedChannelRouter, 'transitionToChannel', [
 				channelId,
 			])
 			return true
@@ -734,11 +830,12 @@ export async function getGuildCategories(
 	const response: unknown = await http.HTTP.get({
 		url: `/guilds/${guildId}/channels`,
 	})
-	const status = ownValue(response, 'status')
-	const body = copyBoundedArray(
-		ownValue(response, 'body'),
-		MAX_DISCORD_COLLECTION_ITEMS,
-	)
+	const status =
+		hostProp(response, 'status') ?? hostProp(response, 'statusCode')
+	const rawBody = Array.isArray(response)
+		? response
+		: hostProp(response, 'body')
+	const body = copyBoundedArray(rawBody, MAX_DISCORD_COLLECTION_ITEMS)
 	if (
 		status !== undefined &&
 		(typeof status !== 'number' ||
@@ -754,21 +851,24 @@ export async function getGuildCategories(
 	const categories: GuildCategory[] = []
 	for (const channel of body) {
 		if (!channel || typeof channel !== 'object') continue
-		const type = ownValue(channel, 'type')
-		const id = ownValue(channel, 'id')
+		const type = hostProp(channel, 'type')
+		const id = hostProp(channel, 'id')
 		const responseGuildId =
-			ownValue(channel, 'guild_id') ??
-			ownValue(channel, 'guildId') ??
+			hostProp(channel, 'guild_id') ??
+			hostProp(channel, 'guildId') ??
 			guildId
-		const name = ownValue(channel, 'name')
+		const name = hostProp(channel, 'name')
 		if (
 			type !== 4 ||
 			!isDiscordSnowflake(id) ||
 			responseGuildId !== guildId
 		)
 			continue
-		if (typeof name !== 'string' || name.length > 256) continue
-		categories.push({ id, name: safeDisplayText(name, 100) })
+		const displayName =
+			typeof name === 'string' && name.length <= 256
+				? safeDisplayText(name, 100) || id
+				: id
+		categories.push({ id, name: displayName })
 	}
 	return categories.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
 }
@@ -776,10 +876,10 @@ export async function getGuildCategories(
 export function getGuildName(guildId: string): string | undefined {
 	if (!isDiscordSnowflake(guildId)) return undefined
 	try {
-		const guild = callDataMethod(safeStore('GuildStore'), 'getGuild', [
+		const guild = callHostMethod(safeStore('GuildStore'), 'getGuild', [
 			guildId,
 		])
-		const name = ownValue(guild, 'name')
+		const name = hostProp(guild, 'name')
 		return typeof name === 'string' && name.length <= 256
 			? safeDisplayText(name, 100)
 			: undefined

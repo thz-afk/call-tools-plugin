@@ -249,7 +249,13 @@ export default function SettingsComponent({
 								value={guildIdInput}
 								onChangeText={value => {
 									setGuildIdInput(value)
-									void set('ticketGuildId', value.trim())
+									const trimmed = value.trim()
+									if (
+										trimmed === '' ||
+										isDiscordSnowflake(trimmed)
+									) {
+										void set('ticketGuildId', trimmed)
+									}
 								}}
 								placeholder="ID do servidor"
 								keyboardType="number-pad"

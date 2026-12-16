@@ -4,12 +4,14 @@ import {
 	buildWarnCommand,
 	callDataMethod,
 	copyBoundedArray,
+	hostProp,
 	isBoundedControlButtonList,
 	isDiscordSnowflake,
 	isRecord,
 	ownValue,
 	readDataMethod,
 	safeDisplayText,
+	snapshotHostControlButtons,
 } from '../plugins/call-tools/js/pure/validation.ts'
 
 const validId = '123456789012345678'
@@ -374,4 +376,69 @@ test('bounded collection snapshots do not invoke attacker iterators', async () =
 		/Lista de participantes inválida/,
 	)
 	assert.equal(iteratorCalls, 0)
+})
+
+test('host compatibility: signed Kotlin fallback metrics, empty video strings, >104d nanos and host descriptors', async () => {
+	const {
+		parseNativeStatus,
+		parseNativeStartResult,
+		recorderUi,
+		setRecorderUi,
+	} = await import('../plugins/call-tools/js/shared.ts')
+	assert.deepEqual(
+		parseNativeStatus({
+			trackInventory: [
+				{ identity: -1, audioSessionId: -1, writeCalls: 2 },
+			],
+		}).trackInventory?.[0]?.audioSessionId,
+		-1,
+	)
+	assert.throws(
+		() => parseNativeStatus({ trackInventory: [{ writeCalls: -1 }] }),
+		/Métrica nativa inválida/,
+	)
+	assert.equal(
+		parseNativeStartResult({
+			started: true,
+			startedAt: 123,
+			startedElapsedRealtimeNanos: 1e16,
+		}).startedElapsedRealtimeNanos,
+		1e16,
+	)
+	setRecorderUi({
+		state: 'saved',
+		result: {
+			saved: true,
+			fileName: 'Discord_Call_20261216_010203_abcd1234.zip',
+			uri: 'content://media/external/downloads/1',
+			videoFileName: '',
+			videoUri: '',
+		},
+	})
+	assert.equal(recorderUi.state, 'saved')
+	assert.equal(recorderUi.result?.videoFileName, '')
+	setRecorderUi({ state: 'idle', result: null })
+
+	function ChannelLongPressActionSheetConnected() {}
+	assert.equal(
+		hostProp(ChannelLongPressActionSheetConnected, 'name'),
+		'ChannelLongPressActionSheetConnected',
+	)
+	assert.equal(hostProp({}, '__proto__'), undefined)
+
+	class HostButton {
+		key = 'connected-mic'
+		x = 12
+		width = 40
+		type = null
+		render = { $$typeof: Symbol.for('react.memo') }
+	}
+	assert.equal(snapshotHostControlButtons([new HostButton()], 63)?.length, 1)
+	assert.equal(
+		snapshotHostControlButtons(
+			[JSON.parse('{"key":"x","__proto__":{"polluted":true}}')],
+			63,
+		),
+		null,
+	)
 })

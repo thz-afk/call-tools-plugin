@@ -221,8 +221,8 @@
         },
         "0.2.17": {
           "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.17.zip",
-          "sha256": "16c9e794bb02bc5c168ad3cc531a3aca4ee1c25e3f3108f39c04aa6ae94287d7",
-          "size": 190546,
+          "sha256": "11fab00e49049aabaa84be9d4ee34edd6616750a3063d53e26d6dcf61ce091e8",
+          "size": 193097,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"

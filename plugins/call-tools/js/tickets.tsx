@@ -11,8 +11,8 @@ import {
 } from './discord'
 import { NotificationDedupe, truncateLabel } from './pure/timeline'
 import {
+	hostProp,
 	isDiscordSnowflake,
-	ownValue,
 	safeDisplayText,
 } from './pure/validation'
 import { addDiagnosticError, getSettings, markHook } from './shared'
@@ -30,7 +30,7 @@ interface TicketChannel {
 }
 
 function read(value: unknown, key: string): unknown {
-	return ownValue(value, key)
+	return hostProp(value, key)
 }
 
 function channelIdFromPayload(payload: unknown): string | undefined {
@@ -60,8 +60,11 @@ function channelFromPayload(
 	const type = read(channel, 'type') ?? read(channel, 'channelType')
 	if (type === 4 || isVoiceChannelType(type)) return undefined
 	const rawName = read(channel, 'name')
-	if (typeof rawName !== 'string' || rawName.length > 256) return undefined
-	return { id, guildId, parentId, name: safeDisplayText(rawName, 100) }
+	const safeName =
+		typeof rawName === 'string' && rawName.length <= 256
+			? safeDisplayText(rawName, 100) || 'ticket'
+			: 'ticket'
+	return { id, guildId, parentId, name: safeName }
 }
 
 function openTicket(channel: TicketChannel) {

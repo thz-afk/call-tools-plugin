@@ -9,12 +9,18 @@ import { after, instead } from '@valenced/patcher'
 import { lookupGeneratedIconComponent } from '@valenced/utils/discord'
 import { cloneElement, createElement } from 'react'
 import { Alert } from 'react-native'
-import { channelGuildId, copyWarn, isVoiceChannelType, toast } from './discord'
+import {
+	channelGuildId,
+	copyWarn,
+	isCategoryChannelRecord,
+	isVoiceChannelRecord,
+	toast,
+} from './discord'
 import { insertMoveButton, openMovePicker } from './move-sheets'
 import {
 	copyBoundedArray,
+	hostProp,
 	isDiscordSnowflake,
-	isRecord,
 	ownValue,
 	safeDisplayText,
 } from './pure/validation'
@@ -53,19 +59,24 @@ interface ElementNode {
 	key?: string | null
 }
 
-const MAX_REACT_TREE_NODES = 1024
-const MAX_REACT_TREE_DEPTH = 32
+const MAX_REACT_TREE_NODES = 4096
+const MAX_REACT_TREE_DEPTH = 64
 const MAX_REACT_CHILDREN = 512
 
 function isElement(node: unknown): node is ReactElement<ElementNode['props']> {
 	if (typeof node !== 'object' || node === null || Array.isArray(node))
 		return false
-	const marker = ownValue(node, '$$typeof')
-	const props = ownValue(node, 'props')
+	const marker = hostProp(node, '$$typeof')
+	const props = hostProp(node, 'props')
 	const reactElement =
 		marker === Symbol.for('react.element') ||
 		marker === Symbol.for('react.transitional.element')
-	return reactElement && isRecord(props)
+	return (
+		reactElement &&
+		typeof props === 'object' &&
+		props !== null &&
+		!Array.isArray(props)
+	)
 }
 
 interface TreeTraversalState {
@@ -92,8 +103,12 @@ function replaceInTree(
 	state.visited.add(root)
 	state.count++
 	if (Array.isArray(root)) {
-		const children = copyBoundedArray(root, MAX_REACT_CHILDREN)
-		if (!children) return root
+		const len = root.length
+		if (len > MAX_REACT_CHILDREN) return root
+		const children = copyBoundedArray(root, MAX_REACT_CHILDREN) ?? []
+		if (children.length === 0 && len > 0) {
+			for (let i = 0; i < len; i++) children.push(root[i])
+		}
 		let changed = false
 		for (let index = 0; index < children.length; index++) {
 			const next = replaceInTree(
@@ -113,7 +128,7 @@ function replaceInTree(
 	if (!isElement(root)) return root
 	try {
 		if (match(root)) return replace(root)
-		const children = ownValue(ownValue(root, 'props'), 'children')
+		const children = hostProp(hostProp(root, 'props'), 'children')
 		if (children === undefined || children === null) return root
 		const next = replaceInTree(
 			children as ReactNode,
@@ -122,8 +137,9 @@ function replaceInTree(
 			depth + 1,
 			state,
 		)
-		return next === children
-			? root
+		if (next === children) return root
+		return Array.isArray(next)
+			? cloneElement(root, undefined, ...(next as ReactNode[]))
 			: cloneElement(root, undefined, next as ReactNode)
 	} catch {
 		return root
@@ -138,17 +154,24 @@ function patchActionSheetChildren(
 ): ReactElement {
 	return replaceInTree(
 		tree,
-		node => ownValue(node, 'type') === ActionSheet,
+		node => hostProp(node, 'type') === ActionSheet,
 		node => {
-			const existing = ownValue(ownValue(node, 'props'), 'children')
+			const existing = hostProp(hostProp(node, 'props'), 'children')
 			let children: unknown[]
 			if (Array.isArray(existing)) {
-				const snapshot = copyBoundedArray(
+				if (existing.length > MAX_REACT_CHILDREN - 1) return node
+				const strict = copyBoundedArray(
 					existing,
 					MAX_REACT_CHILDREN - 1,
 				)
-				if (!snapshot) return node
-				children = snapshot
+				if (strict) {
+					children = strict
+				} else {
+					children = []
+					for (let i = 0; i < existing.length; i++) {
+						children.push(existing[i])
+					}
+				}
 			} else {
 				children =
 					existing === undefined || existing === null
@@ -168,56 +191,27 @@ function patchActionSheetChildren(
 	) as ReactElement
 }
 
-/** Snapshot bounded host-owned menu sections before inspecting their entries. */
+/** Snapshot bounded host-owned menu sections without invoking iterators. */
 function readBoundedMenuSections(node: ReactElement): unknown[][] | null {
 	try {
-		const sections = copyBoundedArray(
-			ownValue(ownValue(node, 'props'), 'items'),
-			64,
+		const rawItems = hostProp(hostProp(node, 'props'), 'items')
+		if (
+			!Array.isArray(rawItems) ||
+			rawItems.length === 0 ||
+			rawItems.length > 64
 		)
-		if (!sections || sections.length === 0) return null
+			return null
 		const result: unknown[][] = []
 		let total = 0
-		for (const rawSection of sections) {
-			const section = copyBoundedArray(rawSection, 64)
-			if (!section) return null
-			total += section.length
+		for (let i = 0; i < rawItems.length; i++) {
+			const rawSection = rawItems[i]
+			if (!Array.isArray(rawSection) || rawSection.length > 64)
+				return null
+			total += rawSection.length
 			if (total > 256) return null
-			for (const item of section) {
-				if (item === null || typeof item !== 'object') continue
-				if (!isRecord(item)) return null
-				const keys = Object.keys(item)
-				if (
-					keys.length > 32 ||
-					keys.some(
-						key =>
-							key === '__proto__' ||
-							key === 'constructor' ||
-							key === 'prototype',
-					)
-				)
-					return null
-				for (const key of keys) {
-					const descriptor = Object.getOwnPropertyDescriptor(
-						item,
-						key,
-					)
-					if (
-						!descriptor ||
-						descriptor.get !== undefined ||
-						descriptor.set !== undefined
-					)
-						return null
-				}
-				const label = ownValue(item, 'label')
-				const action = ownValue(item, 'action')
-				if (
-					label !== undefined &&
-					(typeof label !== 'string' || label.length > 120)
-				)
-					return null
-				if (action !== undefined && typeof action !== 'function')
-					return null
+			const section: unknown[] = []
+			for (let j = 0; j < rawSection.length; j++) {
+				section.push(rawSection[j])
 			}
 			result.push(section)
 		}
@@ -264,15 +258,14 @@ function patchChannelLongPress(
 				const tree = Inner(props) as ReactElement | null
 				if (!pluginRuntimeActive || !tree) return tree as ReactElement
 				try {
-					const channel = ownValue(props, 'channel')
-					const onCloseValue = ownValue(props, 'onClose')
+					const channel = hostProp(props, 'channel')
+					const onCloseValue = hostProp(props, 'onClose')
 					const onClose =
 						typeof onCloseValue === 'function'
 							? (onCloseValue as () => void)
 							: undefined
-					const channelId = ownValue(channel, 'id')
-					const channelType = ownValue(channel, 'type')
-					const channelName = ownValue(channel, 'name')
+					const channelId = hostProp(channel, 'id')
+					const channelName = hostProp(channel, 'name')
 					const guildId = channelGuildId(channel as AnyRecord)
 					if (
 						!isDiscordSnowflake(channelId) ||
@@ -286,7 +279,7 @@ function patchChannelLongPress(
 						100,
 					)
 
-					if (channelType === 4) {
+					if (isCategoryChannelRecord(channel)) {
 						markHook('category long-press', 'found')
 						const group = (
 							<ActionSheetRow.Group
@@ -317,7 +310,7 @@ function patchChannelLongPress(
 						return patchActionSheetChildren(tree, group, 'prepend')
 					}
 
-					if (isVoiceChannelType(channelType)) {
+					if (isVoiceChannelRecord(channel)) {
 						const iconId = getAssetIdByName('ArrowLargeUpIcon')
 						const group = (
 							<ActionSheetRow.Group
@@ -372,22 +365,35 @@ function patchChannelLongPress(
 					args,
 				) as ReactElement | null
 				if (!pluginRuntimeActive || !isElement(tree)) return tree
-				const Inner = ownValue(tree, 'type')
+				const Inner = hostProp(tree, 'type')
 				if (
 					typeof Inner !== 'function' ||
-					ownValue(Inner, 'name') !==
+					hostProp(Inner, 'name') !==
 						'ChannelLongPressActionSheetConnected'
 				)
 					return tree
-				const innerProps = ownValue(tree, 'props')
-				const channel = ownValue(innerProps, 'channel')
-				const onCloseValue = ownValue(innerProps, 'onClose')
+				const innerProps = hostProp(tree, 'props')
+				const forwardedProps: Record<string, unknown> = {}
+				if (innerProps && typeof innerProps === 'object') {
+					for (const key of Object.keys(innerProps).slice(0, 64)) {
+						if (
+							key !== '__proto__' &&
+							key !== 'constructor' &&
+							key !== 'prototype'
+						) {
+							forwardedProps[key] = hostProp(innerProps, key)
+						}
+					}
+				}
+				const channel = hostProp(innerProps, 'channel')
+				const onCloseValue = hostProp(innerProps, 'onClose')
 				return createElement(wrap(Inner as ChannelSheetComponent), {
+					...(forwardedProps as Partial<ChannelSheetProps>),
 					channel: channel as AnyRecord,
 					...(typeof onCloseValue === 'function'
 						? { onClose: onCloseValue as () => void }
 						: {}),
-					key: ownValue(tree, 'key') as string | null | undefined,
+					key: hostProp(tree, 'key') as string | null | undefined,
 				})
 			})
 		},
@@ -429,9 +435,9 @@ function patchMessageLongPress(onError: (error: unknown) => void): () => void {
 				) as ReactElement | null
 				if (!pluginRuntimeActive) return tree
 				try {
-					const message = ownValue(args[0], 'message')
-					const author = ownValue(message, 'author')
-					const authorId = ownValue(author, 'id')
+					const message = hostProp(args[0], 'message')
+					const author = hostProp(message, 'author')
+					const authorId = hostProp(author, 'id')
 					if (tree && isDiscordSnowflake(authorId)) {
 						const group = (
 							<ActionSheetRow.Group key="call-tools-copy-warn-group">
@@ -503,8 +509,8 @@ function patchProfileOverflow(onError: (error: unknown) => void): () => void {
 				) as ReactElement | null
 				if (!pluginRuntimeActive) return tree
 				try {
-					const user = ownValue(args[0], 'user')
-					const userId = ownValue(user, 'id')
+					const user = hostProp(args[0], 'user')
+					const userId = hostProp(user, 'id')
 					if (!tree || !isDiscordSnowflake(userId)) return tree
 					return replaceInTree(
 						tree,
@@ -516,9 +522,9 @@ function patchProfileOverflow(onError: (error: unknown) => void): () => void {
 										item =>
 											item !== null &&
 											typeof item === 'object' &&
-											typeof ownValue(item, 'label') ===
+											typeof hostProp(item, 'label') ===
 												'string' &&
-											typeof ownValue(item, 'action') ===
+											typeof hostProp(item, 'action') ===
 												'function',
 									),
 								),
@@ -532,7 +538,7 @@ function patchProfileOverflow(onError: (error: unknown) => void): () => void {
 									item =>
 										item !== null &&
 										typeof item === 'object' &&
-										ownValue(item, 'label') ===
+										hostProp(item, 'label') ===
 											'Copiar warn',
 								),
 							)
