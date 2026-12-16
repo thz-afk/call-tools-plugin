@@ -1,14 +1,7 @@
 import { ActionSheetActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-	Image,
-	Pressable,
-	ScrollView,
-	Text,
-	useWindowDimensions,
-	View,
-} from 'react-native'
+import { Image, Pressable, Text, View } from 'react-native'
 import {
 	canWithPermission,
 	channelGuildId,
@@ -37,7 +30,7 @@ export interface MoveSheetProps {
 }
 
 const styles = {
-	container: { paddingHorizontal: 16, paddingBottom: 16, paddingRight: 52 },
+	container: { paddingHorizontal: 16, paddingBottom: 16 },
 	title: {
 		color: '#f2f3f5',
 		fontSize: 17,
@@ -207,7 +200,6 @@ export function MoveSheet({
 	const [moving, setMoving] = useState(false)
 	const cancelRef = useRef(false)
 	const [loadError, setLoadError] = useState<string | null>(null)
-	const { height: windowHeight } = useWindowDimensions()
 
 	const sourceChannel = useMemo(
 		() => getChannelRecord(sourceChannelId),
@@ -324,39 +316,143 @@ export function MoveSheet({
 	const nameOf = (userId: string) =>
 		participants.find(p => p.id === userId)?.name ?? userId
 
-	return (
-		<Design.BottomSheet startExpanded handleDisabled>
-			<View style={styles.container}>
-				<Pressable
-					accessibilityRole="button"
-					accessibilityLabel="Fechar"
-					onPress={close}
+	const stageTitle =
+		screen === 'members'
+			? 'Mover participantes'
+			: screen === 'destinations'
+				? 'Canal de destino'
+				: moving
+					? 'Movendo participante...'
+					: 'Resultado'
+
+	const header = (
+		<View
+			style={{
+				flexDirection: 'row',
+				alignItems: 'center',
+				justifyContent: 'space-between',
+				paddingHorizontal: 16,
+				paddingTop: 8,
+				paddingBottom: 4,
+			}}
+		>
+			<Text style={styles.title}>{stageTitle}</Text>
+			<Pressable
+				accessibilityRole="button"
+				accessibilityLabel="Fechar"
+				onPress={close}
+				style={{
+					width: 36,
+					height: 36,
+					borderRadius: 18,
+					alignItems: 'center',
+					justifyContent: 'center',
+					backgroundColor: '#2b2d31',
+				}}
+			>
+				<Text
 					style={{
-						position: 'absolute',
-						right: 4,
-						top: 4,
-						width: 36,
-						height: 36,
-						borderRadius: 18,
-						alignItems: 'center',
-						justifyContent: 'center',
-						backgroundColor: '#2b2d31',
-						zIndex: 10,
+						color: '#f2f3f5',
+						fontSize: 16,
+						fontWeight: '700' as const,
 					}}
 				>
-					<Text
-						style={{
-							color: '#f2f3f5',
-							fontSize: 16,
-							fontWeight: '700' as const,
-						}}
+					✕
+				</Text>
+			</Pressable>
+		</View>
+	)
+
+	const footer = (
+		<View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
+			{screen === 'members' ? (
+				<View style={styles.buttons}>
+					<Pressable
+						style={[styles.button, styles.cancelButton]}
+						onPress={() => setSelected(new Set())}
 					>
-						✕
-					</Text>
-				</Pressable>
+						<Text style={styles.cancelText}>Cancelar seleção</Text>
+					</Pressable>
+					<Pressable
+						style={[
+							styles.button,
+							styles.primaryButton,
+							chosen.length === 0 ? styles.disabledButton : null,
+						]}
+						disabled={chosen.length === 0}
+						onPress={loadDestinations}
+					>
+						<Text style={styles.primaryText}>Escolher destino</Text>
+					</Pressable>
+				</View>
+			) : screen === 'destinations' ? (
+				<View style={styles.buttons}>
+					<Pressable
+						style={[styles.button, styles.cancelButton]}
+						onPress={() => setScreen('members')}
+					>
+						<Text style={styles.cancelText}>Voltar à seleção</Text>
+					</Pressable>
+					<Pressable
+						style={[styles.button, styles.cancelButton]}
+						onPress={close}
+					>
+						<Text style={styles.cancelText}>Fechar</Text>
+					</Pressable>
+				</View>
+			) : (
+				<>
+					{moving ? (
+						<View style={styles.buttons}>
+							<Pressable
+								style={[styles.button, styles.cancelButton]}
+								onPress={() => {
+									cancelRef.current = true
+								}}
+							>
+								<Text style={styles.cancelText}>
+									Cancelar restantes
+								</Text>
+							</Pressable>
+						</View>
+					) : null}
+					<View style={styles.buttons}>
+						<Pressable
+							style={[styles.button, styles.cancelButton]}
+							disabled={moving}
+							onPress={() => {
+								setScreen('members')
+								setResults([])
+								setConfirmDestination(null)
+							}}
+						>
+							<Text style={styles.cancelText}>
+								Voltar à seleção
+							</Text>
+						</Pressable>
+						<Pressable
+							style={[styles.button, styles.primaryButton]}
+							onPress={close}
+						>
+							<Text style={styles.primaryText}>Fechar</Text>
+						</Pressable>
+					</View>
+				</>
+			)}
+		</View>
+	)
+
+	return (
+		<Design.BottomSheet
+			scrollable
+			startExpanded
+			handleDisabled
+			header={header}
+			footer={footer}
+		>
+			<View style={styles.container}>
 				{screen === 'members' && (
 					<>
-						<Text style={styles.title}>Mover participantes</Text>
 						<Text style={styles.subtitle}>
 							{chosen.length} selecionado(s). A movimentação
 							acontece um por um, com verificação da call de
@@ -372,15 +468,7 @@ export function MoveSheet({
 						{loadError ? (
 							<Text style={styles.errorText}>{loadError}</Text>
 						) : null}
-						<ScrollView
-							style={{
-								maxHeight: Math.round(windowHeight * 0.5),
-							}}
-							contentContainerStyle={{ paddingBottom: 8 }}
-							nestedScrollEnabled={true}
-							keyboardShouldPersistTaps="handled"
-							showsVerticalScrollIndicator={true}
-						>
+						<View>
 							{participants.map(participant => (
 								<MemberRow
 									key={participant.id}
@@ -389,39 +477,13 @@ export function MoveSheet({
 									onToggle={() => toggle(participant.id)}
 								/>
 							))}
-						</ScrollView>
-						<SheetRecorderSection channelId={sourceChannelId} />
-						<View style={styles.buttons}>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={() => setSelected(new Set())}
-							>
-								<Text style={styles.cancelText}>
-									Cancelar seleção
-								</Text>
-							</Pressable>
-							<Pressable
-								style={[
-									styles.button,
-									styles.primaryButton,
-									chosen.length === 0
-										? styles.disabledButton
-										: null,
-								]}
-								disabled={chosen.length === 0}
-								onPress={loadDestinations}
-							>
-								<Text style={styles.primaryText}>
-									Escolher destino
-								</Text>
-							</Pressable>
 						</View>
+						<SheetRecorderSection channelId={sourceChannelId} />
 					</>
 				)}
 
 				{screen === 'destinations' && (
 					<>
-						<Text style={styles.title}>Canal de destino</Text>
 						<Text style={styles.subtitle}>
 							Mover {chosen.map(p => p.name).join(', ')} para:
 						</Text>
@@ -435,15 +497,7 @@ export function MoveSheet({
 								{destinationsError}
 							</Text>
 						) : null}
-						<ScrollView
-							style={{
-								maxHeight: Math.round(windowHeight * 0.72),
-							}}
-							contentContainerStyle={{ paddingBottom: 8 }}
-							nestedScrollEnabled={true}
-							keyboardShouldPersistTaps="handled"
-							showsVerticalScrollIndicator={true}
-						>
+						<View>
 							{destinations.map(destination => {
 								const isConfirming =
 									confirmDestination?.id === destination.id
@@ -530,31 +584,12 @@ export function MoveSheet({
 									</View>
 								)
 							})}
-						</ScrollView>
-						<View style={styles.buttons}>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={() => setScreen('members')}
-							>
-								<Text style={styles.cancelText}>
-									Voltar à seleção
-								</Text>
-							</Pressable>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={close}
-							>
-								<Text style={styles.cancelText}>Fechar</Text>
-							</Pressable>
 						</View>
 					</>
 				)}
 
 				{screen === 'result' && (
 					<>
-						<Text style={styles.title}>
-							{moving ? 'Movendo participante...' : 'Resultado'}
-						</Text>
 						<View>
 							{results.map(result => (
 								<View
@@ -582,41 +617,6 @@ export function MoveSheet({
 							{!results.length ? (
 								<Text style={styles.hint}>Movendo...</Text>
 							) : null}
-						</View>
-						{moving ? (
-							<View style={styles.buttons}>
-								<Pressable
-									style={[styles.button, styles.cancelButton]}
-									onPress={() => {
-										cancelRef.current = true
-									}}
-								>
-									<Text style={styles.cancelText}>
-										Cancelar restantes
-									</Text>
-								</Pressable>
-							</View>
-						) : null}
-						<View style={styles.buttons}>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								disabled={moving}
-								onPress={() => {
-									setScreen('members')
-									setResults([])
-									setConfirmDestination(null)
-								}}
-							>
-								<Text style={styles.cancelText}>
-									Voltar à seleção
-								</Text>
-							</Pressable>
-							<Pressable
-								style={[styles.button, styles.primaryButton]}
-								onPress={close}
-							>
-								<Text style={styles.primaryText}>Fechar</Text>
-							</Pressable>
 						</View>
 					</>
 				)}
