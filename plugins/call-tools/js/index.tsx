@@ -20,7 +20,8 @@ import {
 	chooseInlineDestination,
 	getInlineMoveState,
 	InlineMoveToolbar,
-	toggleInlineParticipant,
+	InlineParticipantRow,
+	insertMoveButton,
 	useInlineMove,
 } from './inline-move'
 import { insertRecButton } from './recorder'
@@ -415,8 +416,10 @@ function patchVoiceControls(onError: (error: unknown) => void): () => void {
 					(buttons: unknown) => {
 						try {
 							if (!Array.isArray(buttons)) return buttons
-							return insertRecButton(
-								buttons as ControlButtonDescriptor[],
+							return insertMoveButton(
+								insertRecButton(
+									buttons as ControlButtonDescriptor[],
+								),
 							)
 						} catch (error) {
 							onError(error)
@@ -438,60 +441,6 @@ function patchVoiceControls(onError: (error: unknown) => void): () => void {
 // ---------------------------------------------------------------------------
 // Inline move selection on Discord's own rows (no extra window)
 // ---------------------------------------------------------------------------
-
-function InlineParticipantRow({
-	userId,
-	children,
-}: {
-	userId: string
-	children: ReactNode
-}) {
-	const move = useInlineMove()
-	const selected = move.selected.has(userId)
-	return (
-		<View style={{ position: 'relative' }}>
-			{children}
-			<Pressable
-				accessibilityRole="checkbox"
-				accessibilityState={{ checked: selected }}
-				onPress={() => toggleInlineParticipant(userId)}
-				style={{
-					position: 'absolute',
-					left: 0,
-					right: 0,
-					top: 0,
-					bottom: 0,
-				}}
-			/>
-			<View
-				style={{
-					position: 'absolute',
-					right: 8,
-					top: 8,
-					width: 24,
-					height: 24,
-					borderRadius: 12,
-					borderWidth: 2,
-					borderColor: selected ? '#57f287' : '#aeb4bd',
-					backgroundColor: selected ? '#248a55' : '#3c424c',
-					alignItems: 'center',
-					justifyContent: 'center',
-				}}
-			>
-				{selected ? (
-					<View
-						style={{
-							width: 10,
-							height: 10,
-							borderRadius: 5,
-							backgroundColor: '#ffffff',
-						}}
-					/>
-				) : null}
-			</View>
-		</View>
-	)
-}
 
 function patchVoiceUserRow(onError: (error: unknown) => void): () => void {
 	let unpatch: (() => void) | undefined
@@ -524,6 +473,77 @@ function patchVoiceUserRow(onError: (error: unknown) => void): () => void {
 								return tree
 							return (
 								<InlineParticipantRow userId={String(user.id)}>
+									{tree as ReactNode}
+								</InlineParticipantRow>
+							)
+						} catch (error) {
+							onError(error)
+							return tree
+						}
+					},
+				)
+			} catch (error) {
+				onError(error)
+			}
+		},
+	)
+	return () => {
+		unsubscribe?.()
+		unpatch?.()
+	}
+}
+
+function patchVoiceMemberRow(onError: (error: unknown) => void): () => void {
+	let unpatch: (() => void) | undefined
+	const unsubscribe = getModuleWithImportedPath<Record<string, unknown>>(
+		// modules/voice_calls/native/action_sheet/VoiceMemberUser.tsx (memo default)
+		'modules/voice_calls/native/action_sheet/VoiceMemberUser.tsx',
+		module => {
+			markHook('VoiceMemberUser row', 'found')
+			markComponent('VoiceMemberUser')
+			try {
+				unpatch = instead(
+					module as Record<'default', any>,
+					'default',
+					(args, Original) => {
+						const OriginalFn =
+							typeof Original === 'function'
+								? Original
+								: (Original as { type?: unknown })?.type
+						if (typeof OriginalFn !== 'function') return Original
+						const tree = Reflect.apply(
+							OriginalFn as (...a: unknown[]) => unknown,
+							undefined,
+							args,
+						)
+						try {
+							const [props] = args as [
+								{
+									user?: AnyRecord
+									voiceState?: AnyRecord
+									channel?: AnyRecord
+								},
+							]
+							const move = getInlineMoveState()
+							if (
+								!move.active ||
+								move.stage !== 'members' ||
+								!props?.user?.id
+							) {
+								return tree
+							}
+							const channelId = String(
+								props.channel?.id ??
+									props.voiceState?.channelId ??
+									'',
+							)
+							if (channelId !== move.sourceId) return tree
+							if (String(props.user.id) === getCurrentUserId())
+								return tree
+							return (
+								<InlineParticipantRow
+									userId={String(props.user.id)}
+								>
 									{tree as ReactNode}
 								</InlineParticipantRow>
 							)
@@ -698,6 +718,7 @@ export default plugin<{ jsonStorage: Settings }>({
 			patchProfileOverflow(onError),
 			patchVoiceControls(onError),
 			patchVoiceUserRow(onError),
+			patchVoiceMemberRow(onError),
 			patchChannelItemRow(onError),
 			installTicketNotifications(),
 		)

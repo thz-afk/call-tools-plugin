@@ -9,12 +9,12 @@ Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
    Exporta ZIP com WAVs por faixa, `session.json`, player HTML e MP4
    H.264/AAC com participantes, presença e indicadores de fala para
    `Downloads/Valenced Calls`.
-2. **Mover participantes inline** — pressione e segure um canal de voz,
-   toque **Mover participantes** e selecione tocando nas próprias linhas
-   dos participantes na lista do Discord (sem janela adicional). Depois
-   toque na linha do canal de destino e confirme: um PATCH por pessoa, em
-   sequência, com verificação da origem, respeito a rate limits e
-   resultado individual (inclui cancelar o restante).
+2. **Mover participantes inline** — botão **Mover** na barra da call (ou
+   pressione e segure um canal de voz → **Mover participantes**) e selecione
+   tocando nas próprias linhas dos participantes na lista do Discord (sem
+   janela adicional). Depois toque na linha do canal de destino e confirme:
+   um PATCH por pessoa, em sequência, com verificação da origem, respeito a
+   rate limits e resultado individual (inclui cancelar o restante).
 3. **Copiar warn** — nos três pontinhos do perfil e no menu de
    pressionar-e-segurar da mensagem. Copia exatamente
    `s!warn <ID_DO_AUTOR>` (nunca o ID da mensagem).
@@ -55,7 +55,8 @@ validada** — ver a matriz pendente em `docs/TEST-REPORT.md`.
 
 ## Mover participantes (inline)
 
-1. Pressione e segure um canal de voz → **Mover participantes**.
+1. Na call, toque **Mover** na barra de controles — ou pressione e segure
+   um canal de voz → **Mover participantes**.
 2. Na própria lista de canais, toque nas linhas dos participantes para
    marcar/desmarcar (check inline). Use **Cancelar seleção** ou
    **Escolher destino** na barra que aparece sob o canal de origem.

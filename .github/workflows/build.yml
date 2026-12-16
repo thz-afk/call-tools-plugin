@@ -1,10 +1,23 @@
-name: Build Call Tools plugin
+name: Build hybrid Call Tools plugin
 
 on:
   push:
     branches: [main]
-  pull_request:
+    paths:
+      - 'plugins/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'tsconfig.base.json'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: call-tools-hybrid-release
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -37,8 +50,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      # Bun (not npm): npm packs the @valenced/types git dependency honoring
-      # its "files" field, which drops every .d.ts and breaks typecheck.
+      # Bun (not npm): npm packs @valenced/types honoring its "files" field,
+      # which drops every .d.ts and breaks typecheck.
       - name: Install JS dependencies
         run: bun install
 
@@ -51,27 +64,49 @@ jobs:
             Pop-Location
           }
 
+      - name: Static source verification
+        run: node scripts/verify-calltools.mjs
+
       - name: Typecheck
         run: npm run typecheck
 
       - name: TypeScript tests
         run: npm run test:ts
 
+      - name: Lint
+        run: npm run lint
+
       - name: Build JS bundle
         run: npm run build:js
 
-      - name: Recorder JVM tests
+      - name: Recorder timeline JVM tests
         shell: pwsh
         run: ./scripts/test-native.ps1
 
-      - name: Build native plugin jar
+      - name: Build native plugin jar (DEX)
         shell: pwsh
         run: ./scripts/build-native.ps1
 
       - name: Package release zip and index
         run: node scripts/package.mjs
 
-      - name: Upload release zip
+      - name: Verify packaged zip
+        run: node scripts/package.mjs --check
+
+      - name: Commit release zip and index
+        shell: pwsh
+        run: |
+          git config user.name 'idk'
+          git config user.email '146406151+thz-afk@users.noreply.github.com'
+          git add index.json releases/Call-Tools-Plugin-*.zip
+          if (git diff --cached --quiet) {
+            Write-Host 'No release changes to commit.'
+            exit 0
+          }
+          git commit -m "Build Call Tools release [skip ci]"
+          git push origin HEAD:main
+
+      - name: Upload release zip artifact
         uses: actions/upload-artifact@v4
         with:
           name: Call-Tools-Plugin
