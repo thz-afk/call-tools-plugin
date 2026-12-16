@@ -1,4 +1,4 @@
-// Static source checks for Call Tools 0.2.11 (adapted from the source-update
+// Static source checks for Call Tools 0.2.12 (adapted from the source-update
 // package to this repository's plugins/call-tools layout).
 // Usage: node scripts/verify-calltools.mjs
 
@@ -12,7 +12,7 @@ const pluginDir = join(root, 'plugins/call-tools')
 const read = rel => readFileSync(join(pluginDir, rel), 'utf8')
 
 const manifest = JSON.parse(read('manifest.json'))
-assert.equal(manifest.version, '0.2.11', 'manifest version must be 0.2.11')
+assert.equal(manifest.version, '0.2.12', 'manifest version must be 0.2.12')
 assert.equal(manifest.dist?.script, 'index.js')
 assert.equal(manifest.dist?.android?.path, 'plugin.jar')
 assert.equal(
@@ -24,7 +24,7 @@ assert.ok(
 	'valenced.api dependency missing',
 )
 assert.ok(manifest.dependencies?.discord, 'discord dependency missing')
-console.log('PASS manifest 0.2.11 hybrid dist')
+console.log('PASS manifest 0.2.12 hybrid dist')
 
 const sources = {
 	index: read('js/index.tsx'),
@@ -47,9 +47,14 @@ const checks = [
 		/function MoveSheet\(/,
 	],
 	[
-		'Scrollable sheet with fixed header/footer',
+		'Gorhom scrollviews only on the lists',
 		sources.moveSheets,
-		/scrollable[\s\S]*?header=\{header\}[\s\S]*?footer=\{footer\}/,
+		/<BottomSheetScrollView[\s\S]*?destinations\.map/,
+	],
+	[
+		'Fixed header/footer outside list scroll',
+		sources.moveSheets,
+		/header=\{header\}[\s\S]*?footer=\{footer\}/,
 	],
 	[
 		'Sheet handle drag disabled (close via X/backdrop)',
@@ -145,8 +150,6 @@ for (const forbidden of [
 	'patchChannelItemRow',
 	'InlineMoveToolbar',
 	'activateInlineMove',
-	'BottomSheetScrollView',
-	'GorhomBottomSheet',
 ]) {
 	assert.ok(
 		!sources.index.includes(forbidden) &&
@@ -156,7 +159,7 @@ for (const forbidden of [
 }
 console.log('PASS inline move flow removed')
 
-const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.11.zip')
+const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.12.zip')
 if (existsSync(zipPath)) {
 	console.log(`PASS release zip present: ${zipPath}`)
 } else {

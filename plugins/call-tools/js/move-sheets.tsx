@@ -1,7 +1,8 @@
 import { ActionSheetActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
+import { BottomSheet as GorhomBottomSheet } from '@valenced/externals/gorhom'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Image, Pressable, Text, View } from 'react-native'
+import { Image, Pressable, Text, useWindowDimensions, View } from 'react-native'
 import {
 	canWithPermission,
 	channelGuildId,
@@ -22,6 +23,7 @@ import type { MoveAttemptResult } from './pure/move-logic'
 import type { ControlButtonDescriptor } from './recorder'
 
 const MOVE_SHEET_KEY = 'call-tools-move'
+const { BottomSheetScrollView } = GorhomBottomSheet
 
 export interface MoveSheetProps {
 	sourceChannelId: string
@@ -200,6 +202,7 @@ export function MoveSheet({
 	const [moving, setMoving] = useState(false)
 	const cancelRef = useRef(false)
 	const [loadError, setLoadError] = useState<string | null>(null)
+	const { height: windowHeight } = useWindowDimensions()
 
 	const sourceChannel = useMemo(
 		() => getChannelRecord(sourceChannelId),
@@ -444,7 +447,6 @@ export function MoveSheet({
 
 	return (
 		<Design.BottomSheet
-			scrollable
 			startExpanded
 			handleDisabled
 			header={header}
@@ -468,7 +470,14 @@ export function MoveSheet({
 						{loadError ? (
 							<Text style={styles.errorText}>{loadError}</Text>
 						) : null}
-						<View>
+						<BottomSheetScrollView
+							style={{
+								maxHeight: Math.round(windowHeight * 0.5),
+							}}
+							contentContainerStyle={{ paddingBottom: 8 }}
+							keyboardShouldPersistTaps="handled"
+							showsVerticalScrollIndicator={true}
+						>
 							{participants.map(participant => (
 								<MemberRow
 									key={participant.id}
@@ -477,7 +486,7 @@ export function MoveSheet({
 									onToggle={() => toggle(participant.id)}
 								/>
 							))}
-						</View>
+						</BottomSheetScrollView>
 						<SheetRecorderSection channelId={sourceChannelId} />
 					</>
 				)}
@@ -497,7 +506,14 @@ export function MoveSheet({
 								{destinationsError}
 							</Text>
 						) : null}
-						<View>
+						<BottomSheetScrollView
+							style={{
+								maxHeight: Math.round(windowHeight * 0.72),
+							}}
+							contentContainerStyle={{ paddingBottom: 8 }}
+							keyboardShouldPersistTaps="handled"
+							showsVerticalScrollIndicator={true}
+						>
 							{destinations.map(destination => {
 								const isConfirming =
 									confirmDestination?.id === destination.id
@@ -584,7 +600,7 @@ export function MoveSheet({
 									</View>
 								)
 							})}
-						</View>
+						</BottomSheetScrollView>
 					</>
 				)}
 
