@@ -10,10 +10,16 @@ import {
 	toast,
 } from './discord'
 import { NotificationDedupe, truncateLabel } from './pure/timeline'
+import {
+	isDiscordSnowflake,
+	ownValue,
+	safeDisplayText,
+} from './pure/validation'
 import { addDiagnosticError, getSettings, markHook } from './shared'
 
 const TOAST_KEY_PREFIX = 'call-tools-ticket-'
-const dedupe = new NotificationDedupe(60_000)
+const MAX_PENDING_TICKET_RESOLUTIONS = 50 // Discord permits at most 50 channels per category.
+const dedupe = new NotificationDedupe(60_000, 50)
 let installedAtMs = 0
 
 interface TicketChannel {
@@ -23,47 +29,52 @@ interface TicketChannel {
 	name: string
 }
 
+function read(value: unknown, key: string): unknown {
+	return ownValue(value, key)
+}
+
+function channelIdFromPayload(payload: unknown): string | undefined {
+	const channel =
+		read(payload, 'channel') ?? read(payload, 'channelRecord') ?? payload
+	const id =
+		read(channel, 'id') ??
+		read(payload, 'channelId') ??
+		read(payload, 'channel_id')
+	return isDiscordSnowflake(id) ? id : undefined
+}
+
 function channelFromPayload(
-	payload: Record<string, unknown>,
+	channelId: string,
+	fallback: unknown,
 ): TicketChannel | undefined {
-	const raw = (payload.channel ?? payload.channelRecord ?? payload) as Record<
-		string,
-		unknown
-	>
-	const id = String(raw?.id ?? payload.channelId ?? payload.channel_id ?? '')
-	if (!/^\d{5,25}$/.test(id)) return undefined
-	const stored = getChannelRecord(id) as Record<string, unknown> | undefined
-	const channel = (stored ?? raw) as Record<string, unknown>
-	const guildId = String(
-		channel.guild_id ??
-			channel.guildId ??
-			payload.guildId ??
-			payload.guild_id ??
-			'',
-	)
-	const parentId = String(
-		channel.parent_id ??
-			channel.parentId ??
-			raw.parent_id ??
-			raw.parentId ??
-			'',
-	)
-	if (!/^\d{5,25}$/.test(guildId) || !/^\d{5,25}$/.test(parentId))
+	if (!isDiscordSnowflake(channelId)) return undefined
+	const stored = getChannelRecord(channelId)
+	const channel = stored ?? fallback
+	if (!channel || typeof channel !== 'object') return undefined
+	const id = read(channel, 'id')
+	if (id !== channelId) return undefined
+	const guildId = read(channel, 'guild_id') ?? read(channel, 'guildId')
+	const parentId = read(channel, 'parent_id') ?? read(channel, 'parentId')
+	if (!isDiscordSnowflake(guildId) || !isDiscordSnowflake(parentId))
 		return undefined
-	const type = channel.type ?? channel.channelType
+	const type = read(channel, 'type') ?? read(channel, 'channelType')
 	if (type === 4 || isVoiceChannelType(type)) return undefined
-	return {
-		id,
-		guildId,
-		parentId,
-		name: String(channel.name ?? raw.name ?? 'ticket'),
-	}
+	const rawName = read(channel, 'name')
+	if (typeof rawName !== 'string' || rawName.length > 256) return undefined
+	return { id, guildId, parentId, name: safeDisplayText(rawName, 100) }
 }
 
 function openTicket(channel: TicketChannel) {
 	const record = getChannelRecord(channel.id)
-	if (canWithPermission(PERMISSION_VIEW_CHANNEL, record) === false) {
-		toast('Sem permissão para ver esse canal.', 'critical')
+	// An unavailable permission result is not an authorization grant.
+	if (
+		!record ||
+		canWithPermission(PERMISSION_VIEW_CHANNEL, record) !== true
+	) {
+		toast(
+			'Não foi possível confirmar a permissão para ver esse canal.',
+			'critical',
+		)
 		return
 	}
 	if (!navigateToChannel(channel.id)) {
@@ -78,24 +89,19 @@ function openTicket(channel: TicketChannel) {
 function notifyNewTicket(channel: TicketChannel) {
 	const settings = getSettings()
 	if (!settings.ticketNotificationsEnabled) return
-	if (String(settings.ticketCategoryId ?? '') !== channel.parentId) return
-	if (String(settings.ticketGuildId ?? '') !== channel.guildId) return
+	if (settings.ticketCategoryId !== channel.parentId) return
+	if (settings.ticketGuildId !== channel.guildId) return
 	if (!dedupe.claim(channel.id, Date.now())) return
 
-	const seconds = Math.min(
-		15,
-		Math.max(4, Number(settings.ticketNotificationDurationSec ?? 8)),
-	)
+	const seconds = settings.ticketNotificationDurationSec
 	const label = truncateLabel(channel.name, 40)
 	const key = `${TOAST_KEY_PREFIX}${channel.id}`
 	try {
-		// Small top toast: non-modal, auto-dismisses, never blocks Discord use.
-		// The text is pressable when the toast surface forwards touches.
 		ToastActionCreators.open(key, {
 			text: (
 				<Pressable
 					accessibilityRole="button"
-					accessibilityLabel={`Abrir novo ticket ${channel.name}`}
+					accessibilityLabel={`Abrir novo ticket ${safeDisplayText(channel.name, 80)}`}
 					onPress={() => openTicket(channel)}
 				>
 					<Text numberOfLines={1}>
@@ -114,37 +120,90 @@ function notifyNewTicket(channel: TicketChannel) {
 }
 
 /**
- * Watches CHANNEL_CREATE for channels created after the plugin starts, in the
- * configured guild/category, and shows a clickable notification.
+ * Watches CHANNEL_CREATE. Payloads are snapshotted and bounded; a delayed
+ * store update is retried only for a bounded number of channels/timers.
  */
 export function installTicketNotifications(): () => void {
 	installedAtMs = Date.now()
+	let active = true
+	const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+	const pendingChannels = new Set<string>()
+	const scheduleRetry = (
+		channelId: string,
+		callback: () => void,
+		delayMs: number,
+	) => {
+		if (!active || retryTimers.size >= MAX_PENDING_TICKET_RESOLUTIONS)
+			return false
+		const timer = setTimeout(() => {
+			retryTimers.delete(timer)
+			if (active) callback()
+			else pendingChannels.delete(channelId)
+		}, delayMs)
+		retryTimers.add(timer)
+		return true
+	}
+
 	markHook('CHANNEL_CREATE listener', 'installing')
 	const unsubscribe = subscribeFluxEvent('CHANNEL_CREATE', payload => {
-		if (Date.now() < installedAtMs) return
-		const channelId = String(
-			(payload.channel as { id?: unknown } | undefined)?.id ??
-				payload.channelId ??
-				payload.channel_id ??
-				'',
-		)
-		if (!/^\d{5,25}$/.test(channelId)) return
-		const resolve = () => {
-			const channel = channelFromPayload(payload)
-			if (channel) notifyNewTicket(channel)
-			return Boolean(channel)
+		if (!active || Date.now() < installedAtMs) return
+		const channelId = channelIdFromPayload(payload)
+		if (!channelId || pendingChannels.has(channelId)) return
+		const source =
+			read(payload, 'channel') ??
+			read(payload, 'channelRecord') ??
+			payload
+		// Copy only expected scalar fields; later mutation of a Flux payload does
+		// not change the meaning of a scheduled retry.
+		const fallback = {
+			id: read(source, 'id'),
+			guild_id:
+				read(source, 'guild_id') ??
+				read(source, 'guildId') ??
+				read(payload, 'guildId') ??
+				read(payload, 'guild_id'),
+			parent_id: read(source, 'parent_id') ?? read(source, 'parentId'),
+			type: read(source, 'type') ?? read(source, 'channelType'),
+			name: read(source, 'name'),
 		}
-		if (resolve()) return
-		// The channel store reducer may lag the dispatch by a beat; retry briefly.
+		pendingChannels.add(channelId)
 		let attempt = 0
-		const retry = () => {
-			if (attempt++ >= 5) return
-			if (!resolve()) setTimeout(retry, 100)
+		const resolve = () => {
+			if (!active) return false
+			const channel = channelFromPayload(channelId, fallback)
+			if (channel) {
+				notifyNewTicket(channel)
+				pendingChannels.delete(channelId)
+				return true
+			}
+			return false
 		}
-		setTimeout(retry, 50)
+		const retry = () => {
+			if (!active) {
+				pendingChannels.delete(channelId)
+				return
+			}
+			if (resolve()) return
+			attempt++
+			if (attempt >= 5) {
+				pendingChannels.delete(channelId)
+				return
+			}
+			if (!scheduleRetry(channelId, retry, 100)) {
+				pendingChannels.delete(channelId)
+			}
+		}
+		if (!resolve() && !scheduleRetry(channelId, retry, 50)) {
+			pendingChannels.delete(channelId)
+		}
 	})
 	markHook('CHANNEL_CREATE listener', 'installed')
 	return () => {
+		active = false
 		unsubscribe()
+		for (const timer of retryTimers) clearTimeout(timer)
+		retryTimers.clear()
+		pendingChannels.clear()
+		markHook('CHANNEL_CREATE listener', 'uninstalled')
 	}
 }

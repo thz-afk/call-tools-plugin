@@ -38,6 +38,14 @@ internal object CallMp4Renderer {
     private const val MIME_VIDEO = "video/avc"
     private const val MIME_AUDIO = "audio/mp4a-latm"
     private const val TIMEOUT_US = 10_000L
+    private const val MAX_PARTICIPANTS = 10_000
+    private const val MAX_INTERVALS_PER_USER = 1_000
+    private const val MAX_TOTAL_PRESENCE_INTERVALS = 100_000
+    private const val MAX_SPEAKING_INTERVALS = 100_000
+    private const val MAX_MP4_BYTES = 3L * 1024L * 1024L * 1024L
+    // Before both codec formats are registered, encoded samples wait in memory.
+    private const val MAX_PENDING_SAMPLE_BYTES = 16L * 1024L * 1024L
+    private val DISCORD_ID = Regex("[1-9][0-9]{16,19}")
 
     data class AudioInput(val file: File, val offsetMs: Long, val label: String)
 
@@ -45,6 +53,7 @@ internal object CallMp4Renderer {
     private data class Person(
         val id: String,
         val name: String,
+        val hasHiddenFormatting: Boolean,
         val presence: List<PresenceInterval>,
     )
 
@@ -64,7 +73,7 @@ internal object CallMp4Renderer {
         output.delete()
 
         val people = parsePeople(metadata.optJSONArray("participants"))
-        val speaking = parseSpeaking(metadata.optJSONArray("speakingIntervals"))
+        val speaking = parseSpeaking(metadata.optJSONArray("speakingIntervals")).groupBy { it.userId }
         val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val videoCodec = createVideoEncoder()
@@ -80,6 +89,7 @@ internal object CallMp4Renderer {
         var videoFormatSeen = false
         var audioFormatSeen = false
         val pending = ArrayList<EncodedSample>(8)
+        var pendingSampleBytes = 0L
         var videoFrames = 0L
         var audioFrames = 0L
 
@@ -89,6 +99,9 @@ internal object CallMp4Renderer {
             val buffer = ByteBuffer.wrap(sample.bytes)
             val info = MediaCodec.BufferInfo().apply { set(0, sample.bytes.size, sample.ptsUs, sample.flags) }
             muxer.writeSampleData(track, buffer, info)
+            check(output.length() <= MAX_MP4_BYTES) {
+                "O MP4 ultrapassou o limite local de exportação de 3 GB."
+            }
         }
 
         fun tryStartMuxer() {
@@ -97,6 +110,7 @@ internal object CallMp4Renderer {
                 muxerStarted = true
                 pending.forEach(::writeSample)
                 pending.clear()
+                pendingSampleBytes = 0L
             }
         }
 
@@ -133,7 +147,15 @@ internal object CallMp4Renderer {
                                 val copy = ByteArray(slice.remaining())
                                 slice.get(copy)
                                 val sample = EncodedSample(isVideo, copy, info.presentationTimeUs, info.flags)
-                                if (muxerStarted) writeSample(sample) else pending.add(sample)
+                                if (muxerStarted) {
+                                    writeSample(sample)
+                                } else {
+                                    check(pendingSampleBytes + copy.size.toLong() <= MAX_PENDING_SAMPLE_BYTES) {
+                                        "A fila temporária de amostras MP4 excedeu 16 MiB."
+                                    }
+                                    pending.add(sample)
+                                    pendingSampleBytes += copy.size.toLong()
+                                }
                             }
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                                 if (isVideo) videoEos = true else audioEos = true
@@ -223,7 +245,9 @@ internal object CallMp4Renderer {
             check(pending.isEmpty()) { "Há amostras pendentes sem muxar." }
             muxer.stop()
             muxerStopped = true
-            check(output.exists() && output.length() > 1_024L) { "O MP4 final ficou vazio ou muito pequeno." }
+            check(output.exists() && output.length() in 1_025L..MAX_MP4_BYTES) {
+                "O MP4 final ficou vazio, incompleto ou excedeu 3 GB."
+            }
             return mapOf(
                 "fileName" to output.name,
                 "bytes" to output.length(),
@@ -277,57 +301,101 @@ internal object CallMp4Renderer {
     }
 
     private fun parsePeople(array: JSONArray?): List<Person> {
-        if (array == null) return emptyList()
+        if (array == null || array.length() > MAX_PARTICIPANTS) return emptyList()
         val result = ArrayList<Person>(array.length())
+        val seen = HashSet<String>()
+        var totalIntervals = 0
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            val id = item.optString("userId", "")
-            if (!id.matches(Regex("[0-9]{5,25}"))) continue
-            val safeName = safeDisplayName(item.optString("displayName", item.optString("username", id)))
+            val id = item.opt("userId") as? String ?: continue
+            if (!DISCORD_ID.matches(id) || !seen.add(id)) continue
+            val rawName = (item.opt("displayName") as? String)
+                ?: (item.opt("username") as? String) ?: id
+            if (rawName.length > 256) continue
+            val name = safeDisplayName(rawName)
             val intervalsJson = item.optJSONArray("presenceIntervals")
+            if (intervalsJson != null && intervalsJson.length() > MAX_INTERVALS_PER_USER) continue
             val presence = if (intervalsJson != null && intervalsJson.length() > 0) {
                 buildList {
                     for (j in 0 until intervalsJson.length()) {
+                        if (totalIntervals >= MAX_TOTAL_PRESENCE_INTERVALS) break
                         val interval = intervalsJson.optJSONObject(j) ?: continue
-                        val start = interval.optLong("startMs", -1L)
+                        val start = exactLong(interval, "startMs") ?: continue
                         if (start < 0L) continue
-                        val end = if (interval.has("endMs") && !interval.isNull("endMs")) interval.optLong("endMs") else null
-                        if (end == null || end >= start) add(PresenceInterval(start, end))
+                        val end = if (!interval.has("endMs") || interval.isNull("endMs")) null
+                            else exactLong(interval, "endMs") ?: continue
+                        if (end == null || end >= start) {
+                            add(PresenceInterval(start, end))
+                            totalIntervals++
+                        }
                     }
                 }
             } else {
-                listOf(PresenceInterval(item.optLong("joinedAtMs", 0L).coerceAtLeast(0L), if (item.has("leftAtMs") && !item.isNull("leftAtMs")) item.optLong("leftAtMs") else null))
+                val start = if (item.has("joinedAtMs")) exactLong(item, "joinedAtMs") ?: continue else 0L
+                val end = if (!item.has("leftAtMs") || item.isNull("leftAtMs")) null
+                    else exactLong(item, "leftAtMs") ?: continue
+                if (start < 0L || (end != null && end < start)) continue
+                listOf(PresenceInterval(start, end))
             }
-            result.add(Person(id, safeName, presence))
+            if (presence.isEmpty()) continue
+            result.add(Person(id, name, containsHiddenFormatting(rawName), presence))
         }
         return result
     }
 
     private fun parseSpeaking(array: JSONArray?): List<SpeakInterval> {
-        if (array == null) return emptyList()
+        if (array == null || array.length() > MAX_SPEAKING_INTERVALS) return emptyList()
         val result = ArrayList<SpeakInterval>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            val id = item.optString("userId", "")
-            if (!id.matches(Regex("[0-9]{5,25}"))) continue
-            val start = item.optLong("startMs", -1L)
-            val end = item.optLong("endMs", -1L)
+            val id = item.opt("userId") as? String ?: continue
+            if (!DISCORD_ID.matches(id)) continue
+            val start = exactLong(item, "startMs") ?: continue
+            val end = exactLong(item, "endMs") ?: continue
             if (start >= 0L && end >= start) result.add(SpeakInterval(id, start, end))
         }
         return result
     }
 
+    /** JSON numbers only: optLong()/optString() also coerce attacker-controlled strings. */
+    private fun exactLong(objectValue: JSONObject, key: String): Long? {
+        val raw = objectValue.opt(key) ?: return null
+        if (raw !is Number) return null
+        val doubleValue = raw.toDouble()
+        if (!doubleValue.isFinite() || doubleValue < 0.0 || doubleValue > Long.MAX_VALUE.toDouble()) return null
+        val result = raw.toLong()
+        return result.takeIf { it.toDouble() == doubleValue }
+    }
+
+    private fun containsHiddenFormatting(raw: String): Boolean = raw.any { char ->
+        char.isISOControl() || char == '\u200b' || char == '\u200e' || char == '\u200f' ||
+            char in '\u202a'..'\u202e' || char == '\u2060' || char in '\u2066'..'\u2069' || char == '\ufeff'
+    }
+
     private fun safeDisplayName(raw: String): String {
-        val filtered = raw.filter { it == ' ' || it == '\u00a0' || (!it.isISOControl() && it != '\u202a' && it != '\u202b' && it != '\u202d' && it != '\u202e' && it != '\u2066' && it != '\u2067' && it != '\u2068' && it != '\u2069') }
-            .trim()
+        val filtered = raw.filterNot { char ->
+            char.isISOControl() || char == '\u200b' || char == '\u200e' || char == '\u200f' ||
+                char in '\u202a'..'\u202e' || char == '\u2060' || char in '\u2066'..'\u2069' || char == '\ufeff'
+        }.trim()
         return filtered.take(64).ifBlank { "Participante" }
+    }
+
+    private fun isSpeakingAt(intervals: List<SpeakInterval>?, timeMs: Long): Boolean {
+        if (intervals.isNullOrEmpty()) return false
+        var low = 0
+        var high = intervals.size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (intervals[middle].startMs <= timeMs) low = middle + 1 else high = middle
+        }
+        return low > 0 && timeMs <= intervals[low - 1].endMs
     }
 
     private fun drawParticipantFrame(
         canvas: Canvas,
         bitmap: Bitmap,
         people: List<Person>,
-        speaking: List<SpeakInterval>,
+        speaking: Map<String, List<SpeakInterval>>,
         timelineMs: Long,
         frameIndex: Long,
     ) {
@@ -373,7 +441,7 @@ internal object CallMp4Renderer {
             val y = startY + row * (cardH + gapY)
             val bounds = RectF(x, y, x + cardW, y + cardH)
             canvas.drawRoundRect(bounds, 12f, 12f, cardPaint)
-            val active = speaking.any { it.userId == person.id && timelineMs >= it.startMs && timelineMs <= it.endMs }
+            val active = isSpeakingAt(speaking[person.id], timelineMs)
             val avatarRadius = min(27f, min(cardH * 0.29f, cardW * 0.14f)).coerceAtLeast(6f)
             val avatarX = x + avatarRadius + 10f
             val avatarY = y + cardH / 2f
@@ -396,8 +464,9 @@ internal object CallMp4Renderer {
                 textSize = min(18f, max(8f, cardH * 0.23f))
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             }
-            val count = namePaint.breakText(person.name, true, textWidth, null)
-            val label = if (count < person.name.length) person.name.take(max(1, count - 1)) + "…" else person.name
+            val displayName = person.name + if (person.hasHiddenFormatting) " ⚠" else ""
+            val count = namePaint.breakText(displayName, true, textWidth, null)
+            val label = if (count < displayName.length) displayName.take(max(1, count - 1)) + "…" else displayName
             val nameY = if (cardH >= 62f) avatarY - 2f else avatarY + namePaint.textSize * 0.35f
             canvas.drawText(label, textLeft, nameY, namePaint)
             if (cardH >= 62f) {

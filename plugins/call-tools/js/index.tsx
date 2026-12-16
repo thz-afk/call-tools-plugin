@@ -11,7 +11,18 @@ import { cloneElement, createElement } from 'react'
 import { Alert } from 'react-native'
 import { channelGuildId, copyWarn, isVoiceChannelType, toast } from './discord'
 import { insertMoveButton, openMovePicker } from './move-sheets'
-import { insertRecButton } from './recorder'
+import {
+	copyBoundedArray,
+	isDiscordSnowflake,
+	isRecord,
+	ownValue,
+	safeDisplayText,
+} from './pure/validation'
+import {
+	activateRecorderRuntime,
+	finalizeRecorderOnPluginStop,
+	insertRecButton,
+} from './recorder'
 import SettingsComponent from './settings'
 import {
 	addDiagnosticError,
@@ -20,6 +31,8 @@ import {
 	markHook,
 	migrateSettings,
 	PLUGIN_ID,
+	parseNativeStatus,
+	parseSettingsPatch,
 	setSettings,
 	updateDiagnostics,
 } from './shared'
@@ -32,6 +45,7 @@ import type { Settings } from './shared'
 type AnyRecord = Record<string, any>
 
 const { ActionSheet, ActionSheetRow } = Design
+let pluginRuntimeActive = false
 
 interface ElementNode {
 	type?: unknown
@@ -39,60 +53,178 @@ interface ElementNode {
 	key?: string | null
 }
 
+const MAX_REACT_TREE_NODES = 1024
+const MAX_REACT_TREE_DEPTH = 32
+const MAX_REACT_CHILDREN = 512
+
 function isElement(node: unknown): node is ReactElement<ElementNode['props']> {
-	const candidate = node as { $$typeof?: unknown; props?: unknown } | null
-	return (
-		typeof candidate === 'object' &&
-		candidate !== null &&
-		candidate.$$typeof !== undefined &&
-		typeof candidate.props === 'object'
-	)
+	if (typeof node !== 'object' || node === null || Array.isArray(node))
+		return false
+	const marker = ownValue(node, '$$typeof')
+	const props = ownValue(node, 'props')
+	const reactElement =
+		marker === Symbol.for('react.element') ||
+		marker === Symbol.for('react.transitional.element')
+	return reactElement && isRecord(props)
 }
 
-function findActionSheet(element: unknown): ReactElement | undefined {
-	if (!element || typeof element !== 'object') return undefined
-	if (Array.isArray(element)) {
-		for (const child of element) {
-			const found = findActionSheet(child)
-			if (found) return found
-		}
-		return undefined
-	}
-	const node = element as ElementNode
-	if (node.type === ActionSheet) return element as ReactElement
-	return findActionSheet(node.props?.children)
+interface TreeTraversalState {
+	count: number
+	visited: WeakSet<object>
 }
 
-function closeSheet(onClose?: () => void) {
-	if (typeof onClose === 'function') onClose()
-	else ActionSheetActionCreators.hideActionSheet()
-}
-
+/** Cycle-safe, bounded cloning of host-owned React trees; never mutates host elements. */
 function replaceInTree(
 	root: ReactNode,
 	match: (node: ReactElement) => boolean,
 	replace: (node: ReactElement) => ReactNode,
 	depth = 0,
+	state: TreeTraversalState = { count: 0, visited: new WeakSet<object>() },
 ): ReactNode {
-	if (depth > 12 || !isElement(root)) return root
-	const node = root as ReactElement
-	if (match(node)) return replace(node)
-	const children = (node.props as ElementNode['props'])?.children
-	if (Array.isArray(children)) {
-		for (let i = 0; i < children.length; i++) {
-			const next = replaceInTree(children[i], match, replace, depth + 1)
-			if (next === children[i]) continue
-			const copy = [...children]
-			copy[i] = next
-			return cloneElement(node, undefined, ...copy)
+	if (
+		depth > MAX_REACT_TREE_DEPTH ||
+		state.count >= MAX_REACT_TREE_NODES ||
+		root === null ||
+		typeof root !== 'object'
+	)
+		return root
+	if (state.visited.has(root)) return root
+	state.visited.add(root)
+	state.count++
+	if (Array.isArray(root)) {
+		const children = copyBoundedArray(root, MAX_REACT_CHILDREN)
+		if (!children) return root
+		let changed = false
+		for (let index = 0; index < children.length; index++) {
+			const next = replaceInTree(
+				children[index] as ReactNode,
+				match,
+				replace,
+				depth + 1,
+				state,
+			)
+			if (next !== children[index]) {
+				children[index] = next
+				changed = true
+			}
 		}
+		return changed ? (children as ReactNode) : root
+	}
+	if (!isElement(root)) return root
+	try {
+		if (match(root)) return replace(root)
+		const children = ownValue(ownValue(root, 'props'), 'children')
+		if (children === undefined || children === null) return root
+		const next = replaceInTree(
+			children as ReactNode,
+			match,
+			replace,
+			depth + 1,
+			state,
+		)
+		return next === children
+			? root
+			: cloneElement(root, undefined, next as ReactNode)
+	} catch {
 		return root
 	}
-	if (children === undefined || children === null) return root
-	const next = replaceInTree(children, match, replace, depth + 1)
-	return next === children
-		? root
-		: cloneElement(node, undefined, next as ReactNode)
+}
+
+/** Add an action-sheet group by cloning, never mutating a host-owned element. */
+function patchActionSheetChildren(
+	tree: ReactElement,
+	group: ReactNode,
+	position: 'prepend' | 'append',
+): ReactElement {
+	return replaceInTree(
+		tree,
+		node => ownValue(node, 'type') === ActionSheet,
+		node => {
+			const existing = ownValue(ownValue(node, 'props'), 'children')
+			let children: unknown[]
+			if (Array.isArray(existing)) {
+				const snapshot = copyBoundedArray(
+					existing,
+					MAX_REACT_CHILDREN - 1,
+				)
+				if (!snapshot) return node
+				children = snapshot
+			} else {
+				children =
+					existing === undefined || existing === null
+						? []
+						: [existing]
+			}
+			const nextChildren =
+				position === 'prepend'
+					? [group, ...children]
+					: [...children, group]
+			return cloneElement(
+				node,
+				undefined,
+				...(nextChildren as ReactNode[]),
+			)
+		},
+	) as ReactElement
+}
+
+/** Snapshot bounded host-owned menu sections before inspecting their entries. */
+function readBoundedMenuSections(node: ReactElement): unknown[][] | null {
+	try {
+		const sections = copyBoundedArray(
+			ownValue(ownValue(node, 'props'), 'items'),
+			64,
+		)
+		if (!sections || sections.length === 0) return null
+		const result: unknown[][] = []
+		let total = 0
+		for (const rawSection of sections) {
+			const section = copyBoundedArray(rawSection, 64)
+			if (!section) return null
+			total += section.length
+			if (total > 256) return null
+			for (const item of section) {
+				if (item === null || typeof item !== 'object') continue
+				if (!isRecord(item)) return null
+				const keys = Object.keys(item)
+				if (
+					keys.length > 32 ||
+					keys.some(
+						key =>
+							key === '__proto__' ||
+							key === 'constructor' ||
+							key === 'prototype',
+					)
+				)
+					return null
+				for (const key of keys) {
+					const descriptor = Object.getOwnPropertyDescriptor(
+						item,
+						key,
+					)
+					if (
+						!descriptor ||
+						descriptor.get !== undefined ||
+						descriptor.set !== undefined
+					)
+						return null
+				}
+				const label = ownValue(item, 'label')
+				const action = ownValue(item, 'action')
+				if (
+					label !== undefined &&
+					(typeof label !== 'string' || label.length > 120)
+				)
+					return null
+				if (action !== undefined && typeof action !== 'function')
+					return null
+			}
+			result.push(section)
+		}
+		return result
+	} catch {
+		return null
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +234,11 @@ function replaceInTree(
 interface ChannelSheetProps {
 	channel: AnyRecord
 	onClose?: () => void
+}
+
+function closeSheet(onClose?: () => void) {
+	if (typeof onClose === 'function') onClose()
+	else ActionSheetActionCreators.hideActionSheet()
 }
 
 type ChannelSheetComponent = FC<ChannelSheetProps>
@@ -125,107 +262,95 @@ function patchChannelLongPress(
 		if (!Wrapper) {
 			Wrapper = props => {
 				const tree = Inner(props) as ReactElement | null
+				if (!pluginRuntimeActive || !tree) return tree as ReactElement
 				try {
-					const { channel, onClose } = props
-					const isVocal =
-						typeof channel?.isGuildVocal === 'function'
-							? channel.isGuildVocal()
-							: isVoiceChannelType(channel?.type)
-					const isCategory =
-						channel?.type === 4 ||
-						(typeof channel?.isCategory === 'function' &&
-							channel.isCategory())
-					if (tree && isCategory) {
-						const sheet = findActionSheet(tree)
-						if (sheet) {
-							markHook('category long-press', 'found')
-							const group = (
-								<ActionSheetRow.Group
-									hasIcons
-									key="call-tools-ticket-category-group"
-								>
-									<ActionSheetRow
-										label="Usar categoria para tickets"
-										icon={
+					const channel = ownValue(props, 'channel')
+					const onCloseValue = ownValue(props, 'onClose')
+					const onClose =
+						typeof onCloseValue === 'function'
+							? (onCloseValue as () => void)
+							: undefined
+					const channelId = ownValue(channel, 'id')
+					const channelType = ownValue(channel, 'type')
+					const channelName = ownValue(channel, 'name')
+					const guildId = channelGuildId(channel as AnyRecord)
+					if (
+						!isDiscordSnowflake(channelId) ||
+						!isDiscordSnowflake(guildId)
+					)
+						return tree
+					const safeChannelName = safeDisplayText(
+						typeof channelName === 'string'
+							? channelName
+							: channelId,
+						100,
+					)
+
+					if (channelType === 4) {
+						markHook('category long-press', 'found')
+						const group = (
+							<ActionSheetRow.Group
+								hasIcons
+								key="call-tools-ticket-category-group"
+							>
+								<ActionSheetRow
+									label="Usar categoria para tickets"
+									icon={
+										<ActionSheetRow.Icon
+											IconComponent={lookupGeneratedIconComponent(
+												'CopyIcon',
+											)}
+										/>
+									}
+									onPress={() => {
+										if (!pluginRuntimeActive) return
+										closeSheet(onClose)
+										onSelectCategory({
+											id: channelId,
+											name: safeChannelName,
+											guildId,
+										})
+									}}
+								/>
+							</ActionSheetRow.Group>
+						)
+						return patchActionSheetChildren(tree, group, 'prepend')
+					}
+
+					if (isVoiceChannelType(channelType)) {
+						const iconId = getAssetIdByName('ArrowLargeUpIcon')
+						const group = (
+							<ActionSheetRow.Group
+								hasIcons
+								key="call-tools-move-group"
+							>
+								<ActionSheetRow
+									label="Mover participantes"
+									icon={
+										iconId != null ? (
 											<ActionSheetRow.Icon
-												IconComponent={lookupGeneratedIconComponent(
-													'CopyIcon',
-												)}
+												source={iconId}
 											/>
-										}
-										onPress={() => {
-											closeSheet(onClose)
-											onSelectCategory({
-												id: String(channel.id),
-												name: String(
-													channel.name ?? channel.id,
-												),
-												guildId:
-													channelGuildId(channel),
-											})
-										}}
-									/>
-								</ActionSheetRow.Group>
-							)
-							const sheetProps = sheet.props as {
-								children?: ReactNode
-							}
-							const children = [sheetProps.children]
-								.flat()
-								.filter(Boolean)
-							children.unshift(group)
-							;(
-								sheet as { props: { children: ReactNode } }
-							).props.children = children
-						}
-					} else if (tree && isVocal) {
-						const sheet = findActionSheet(tree)
-						if (sheet) {
-							const iconId = getAssetIdByName('ArrowLargeUpIcon')
-							const group = (
-								<ActionSheetRow.Group
-									hasIcons
-									key="call-tools-move-group"
-								>
-									<ActionSheetRow
-										label="Mover participantes"
-										icon={
-											iconId != null ? (
-												<ActionSheetRow.Icon
-													source={iconId}
-												/>
-											) : undefined
-										}
-										onPress={() => {
-											closeSheet(onClose)
-											openMovePicker({
-												id: String(channel.id),
-												name: String(
-													channel.name ?? channel.id,
-												),
-												guildId:
-													channelGuildId(channel),
-											})
-										}}
-									/>
-								</ActionSheetRow.Group>
-							)
-							const sheetProps = sheet.props as {
-								children?: ReactNode
-							}
-							const children = [sheetProps.children]
-								.flat()
-								.filter(Boolean)
-							children.unshift(group)
-							;(
-								sheet as { props: { children: ReactNode } }
-							).props.children = children
-						}
+										) : undefined
+									}
+									onPress={() => {
+										if (!pluginRuntimeActive) return
+										closeSheet(onClose)
+										openMovePicker({
+											id: channelId,
+											name: safeChannelName,
+											guildId,
+										})
+									}}
+								/>
+							</ActionSheetRow.Group>
+						)
+						return patchActionSheetChildren(tree, group, 'prepend')
 					}
 				} catch (error) {
 					onError(error)
 				}
-				return tree as ReactElement
+				return tree
 			}
 			wrappers.set(Inner, Wrapper)
 		}
@@ -236,6 +361,7 @@ function patchChannelLongPress(
 		// modules/channel/native/ChannelLongPressActionSheet.tsx
 		withName<ChannelSheetComponent>('ChannelLongPressActionSheet'),
 		mod => {
+			if (!pluginRuntimeActive) return
 			markHook('ChannelLongPressActionSheet', 'found')
 			markComponent('ChannelLongPressActionSheet')
 			const module = mod as { default: ChannelSheetComponent }
@@ -245,17 +371,23 @@ function patchChannelLongPress(
 					undefined,
 					args,
 				) as ReactElement | null
-				const Inner = (tree as ElementNode | null)?.type
+				if (!pluginRuntimeActive || !isElement(tree)) return tree
+				const Inner = ownValue(tree, 'type')
 				if (
 					typeof Inner !== 'function' ||
-					(Inner as { name?: string }).name !==
+					ownValue(Inner, 'name') !==
 						'ChannelLongPressActionSheetConnected'
-				) {
+				)
 					return tree
-				}
+				const innerProps = ownValue(tree, 'props')
+				const channel = ownValue(innerProps, 'channel')
+				const onCloseValue = ownValue(innerProps, 'onClose')
 				return createElement(wrap(Inner as ChannelSheetComponent), {
-					...(tree!.props as ChannelSheetProps),
-					key: tree!.key,
+					channel: channel as AnyRecord,
+					...(typeof onCloseValue === 'function'
+						? { onClose: onCloseValue as () => void }
+						: {}),
+					key: ownValue(tree, 'key') as string | null | undefined,
 				})
 			})
 		},
@@ -285,6 +417,7 @@ function patchMessageLongPress(onError: (error: unknown) => void): () => void {
 		// modules/messages/native/long_press/LongPressMessageActionSheet.tsx
 		withName<MessageSheetComponent>('LongPressMessageActionSheet'),
 		mod => {
+			if (!pluginRuntimeActive) return
 			markHook('LongPressMessageActionSheet', 'found')
 			markComponent('LongPressMessageActionSheet')
 			const module = mod as { default: MessageSheetComponent }
@@ -294,41 +427,35 @@ function patchMessageLongPress(onError: (error: unknown) => void): () => void {
 					undefined,
 					args,
 				) as ReactElement | null
+				if (!pluginRuntimeActive) return tree
 				try {
-					const [{ message }] = args as [MessageSheetProps]
-					const authorId = message?.author?.id
-					if (tree && authorId) {
-						const sheet = findActionSheet(tree)
-						if (sheet) {
-							const group = (
-								<ActionSheetRow.Group key="call-tools-copy-warn-group">
-									<ActionSheetRow
-										label="Copiar warn"
-										icon={
-											<ActionSheetRow.Icon
-												IconComponent={lookupGeneratedIconComponent(
-													'CopyIcon',
-												)}
-											/>
-										}
-										onPress={() => {
-											closeSheet()
-											void copyWarn(String(authorId))
-										}}
-									/>
-								</ActionSheetRow.Group>
-							)
-							const sheetProps = sheet.props as {
-								children?: ReactNode
-							}
-							const children = [sheetProps.children]
-								.flat()
-								.filter(Boolean)
-							children.push(group)
-							;(
-								sheet as { props: { children: ReactNode } }
-							).props.children = children
-						}
+					const message = ownValue(args[0], 'message')
+					const author = ownValue(message, 'author')
+					const authorId = ownValue(author, 'id')
+					if (tree && isDiscordSnowflake(authorId)) {
+						const group = (
+							<ActionSheetRow.Group key="call-tools-copy-warn-group">
+								<ActionSheetRow
+									label="Copiar warn"
+									icon={
+										<ActionSheetRow.Icon
+											IconComponent={lookupGeneratedIconComponent(
+												'CopyIcon',
+											)}
+										/>
+									}
+									onPress={() => {
+										if (!pluginRuntimeActive) return
+										closeSheet()
+										void copyWarn(
+											authorId,
+											() => pluginRuntimeActive,
+										)
+									}}
+								/>
+							</ActionSheetRow.Group>
+						)
+						return patchActionSheetChildren(tree, group, 'append')
 					}
 				} catch (error) {
 					onError(error)
@@ -364,6 +491,7 @@ function patchProfileOverflow(onError: (error: unknown) => void): () => void {
 		// modules/user_profile/native/UserProfileOverflowMenu.tsx
 		withName<OverflowMenuComponent>('UserProfileOverflowMenu'),
 		mod => {
+			if (!pluginRuntimeActive) return
 			markHook('UserProfileOverflowMenu', 'found')
 			markComponent('UserProfileOverflowMenu')
 			const module = mod as { default: OverflowMenuComponent }
@@ -373,42 +501,41 @@ function patchProfileOverflow(onError: (error: unknown) => void): () => void {
 					undefined,
 					args,
 				) as ReactElement | null
+				if (!pluginRuntimeActive) return tree
 				try {
-					const [{ user }] = args as [OverflowMenuProps]
-					const userId = user?.id
-					if (!tree || !userId) return tree
+					const user = ownValue(args[0], 'user')
+					const userId = ownValue(user, 'id')
+					if (!tree || !isDiscordSnowflake(userId)) return tree
 					return replaceInTree(
 						tree,
 						node => {
-							const items = (node.props as ElementNode['props'])
-								?.items
-							return (
-								Array.isArray(items) &&
-								items.length > 0 &&
-								items.every(section =>
-									Array.isArray(section),
-								) &&
-								items
-									.flat()
-									.some(
+							const sections = readBoundedMenuSections(node)
+							return Boolean(
+								sections?.some(section =>
+									section.some(
 										item =>
-											item &&
+											item !== null &&
 											typeof item === 'object' &&
-											'label' in (item as AnyRecord) &&
-											'action' in (item as AnyRecord),
-									)
+											typeof ownValue(item, 'label') ===
+												'string' &&
+											typeof ownValue(item, 'action') ===
+												'function',
+									),
+								),
 							)
 						},
 						node => {
-							const items = (node.props as ElementNode['props'])!
-								.items as unknown[]
-							const already = items
-								.flat()
-								.some(
+							const items = readBoundedMenuSections(node)
+							if (!items) return node
+							const already = items.some(section =>
+								section.some(
 									item =>
-										(item as AnyRecord)?.label ===
-										'Copiar warn',
-								)
+										item !== null &&
+										typeof item === 'object' &&
+										ownValue(item, 'label') ===
+											'Copiar warn',
+								),
+							)
 							if (already) return node
 							return cloneElement(node, {
 								items: [
@@ -418,7 +545,10 @@ function patchProfileOverflow(onError: (error: unknown) => void): () => void {
 											label: 'Copiar warn',
 											action: () => {
 												ActionSheetActionCreators.hideActionSheet()
-												void copyWarn(String(userId))
+												void copyWarn(
+													userId,
+													() => pluginRuntimeActive,
+												)
 											},
 										},
 									],
@@ -450,6 +580,7 @@ function patchVoiceControls(onError: (error: unknown) => void): () => void {
 		// modules/voice_panel/native/controls/useControlsButtons.tsx
 		'modules/voice_panel/native/controls/useControlsButtons.tsx',
 		module => {
+			if (!pluginRuntimeActive) return
 			markHook('useControlsButtons', 'found')
 			markComponent('useControlsButtons')
 			try {
@@ -458,7 +589,8 @@ function patchVoiceControls(onError: (error: unknown) => void): () => void {
 					'default',
 					(buttons: unknown) => {
 						try {
-							if (!Array.isArray(buttons)) return buttons
+							if (!pluginRuntimeActive || !Array.isArray(buttons))
+								return buttons
 							return insertMoveButton(
 								insertRecButton(
 									buttons as ControlButtonDescriptor[],
@@ -492,21 +624,26 @@ export default plugin<{ jsonStorage: Settings }>({
 	},
 	start(api: PluginApi<{ jsonStorage: Settings }>) {
 		const { cleanup, jsonStorage, plugin } = api
+		pluginRuntimeActive = true
+		activateRecorderRuntime()
 		const onError = (error: unknown) => {
+			if (!pluginRuntimeActive) return
 			const entry = addDiagnosticError('Patch', error)
 			try {
 				plugin.reportError(new Error(entry))
-			} catch {}
+			} catch (reportError) {
+				addDiagnosticError('Valenced reportError', reportError)
+			}
 		}
 
-		const stored = (jsonStorage.cache ?? {}) as Record<string, unknown>
+		const stored: unknown = jsonStorage.cache
 		setSettings({
-			...DefaultSettings,
 			...migrateSettings(stored),
-			...(stored as Partial<Settings>),
+			...parseSettingsPatch(stored),
 		})
 		const unsubscribeStorage = jsonStorage.subscribe(update => {
-			setSettings(update as Partial<Settings>)
+			// Merge-mode updates are partial external input; whitelist at every event.
+			if (pluginRuntimeActive) setSettings(update)
 		})
 
 		const version = plugin.manifest.version
@@ -519,10 +656,12 @@ export default plugin<{ jsonStorage: Settings }>({
 
 		const pingNative = async () => {
 			try {
-				const status = await callNativeMethod(
+				const statusRaw: unknown = await callNativeMethod(
 					`${PLUGIN_ID}.recording.status`,
 					[],
 				)
+				const status = parseNativeStatus(statusRaw)
+				if (!pluginRuntimeActive) return
 				const captureHook = [
 					`webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} (${status.webRtcCapturedBytes ?? 0}B)`,
 					`AudioTrack hooks=${status.hookedMethods ?? 0} writes=${status.audioTrackWriteCalls ?? 0} accepted=${status.audioTrackAcceptedWrites ?? 0} rejected=${status.audioTrackRejectedWrites ?? 0}`,
@@ -546,6 +685,7 @@ export default plugin<{ jsonStorage: Settings }>({
 				})
 				markHook('native.status', 'ok')
 			} catch (error) {
+				if (!pluginRuntimeActive) return
 				const entry = addDiagnosticError('Kotlin (status)', error)
 				updateDiagnostics({ kotlinState: `unavailable: ${entry}` })
 				markHook('native.status', 'failed')
@@ -554,9 +694,26 @@ export default plugin<{ jsonStorage: Settings }>({
 		void pingNative()
 
 		const onSelectCategory = (category: TicketCategorySelection) => {
+			if (!pluginRuntimeActive) return
+			const validated = parseSettingsPatch({
+				ticketGuildId: ownValue(category, 'guildId'),
+				ticketCategoryId: ownValue(category, 'id'),
+				ticketCategoryName: ownValue(category, 'name'),
+			})
+			if (!validated.ticketGuildId || !validated.ticketCategoryId) {
+				toast(
+					'Categoria inválida; nenhuma configuração foi alterada.',
+					'critical',
+				)
+				return
+			}
+			const safeName =
+				typeof validated.ticketCategoryName === 'string'
+					? validated.ticketCategoryName
+					: ''
 			Alert.alert(
 				'Usar categoria para tickets?',
-				`Novos canais criados em “${category.name}” vão gerar uma notificação clicável.`,
+				`Novos canais criados em “${safeName}” vão gerar uma notificação clicável.`,
 				[
 					{ text: 'Cancelar', style: 'cancel' },
 					{
@@ -564,25 +721,19 @@ export default plugin<{ jsonStorage: Settings }>({
 						onPress: () => {
 							void (async () => {
 								try {
-									await jsonStorage.set({
-										ticketGuildId: category.guildId,
-										ticketCategoryId: category.id,
-										ticketCategoryName: category.name,
-									})
-									setSettings({
-										ticketGuildId: category.guildId,
-										ticketCategoryId: category.id,
-										ticketCategoryName: category.name,
-									})
+									await jsonStorage.set(validated)
+									if (!pluginRuntimeActive) return
+									setSettings(validated)
 									markHook(
 										'ticket category (long-press)',
 										'selected',
 									)
 									toast(
-										`Categoria ${category.name} será monitorada para tickets.`,
+										`Categoria ${safeName} será monitorada para tickets.`,
 										'success',
 									)
 								} catch (error) {
+									if (!pluginRuntimeActive) return
 									addDiagnosticError(
 										'Selecionar categoria de tickets',
 										error,
@@ -600,6 +751,9 @@ export default plugin<{ jsonStorage: Settings }>({
 		}
 
 		cleanup(
+			() => {
+				pluginRuntimeActive = false
+			},
 			unsubscribeStorage,
 			patchChannelLongPress(onError, onSelectCategory),
 			patchMessageLongPress(onError),
@@ -608,10 +762,11 @@ export default plugin<{ jsonStorage: Settings }>({
 			installTicketNotifications(),
 		)
 	},
-	stop(api: PluginApi<{ jsonStorage: Settings }>) {
-		void callNativeMethod(`${PLUGIN_ID}.recording.stop`, ['{}']).catch(
-			() => {},
-		)
+	async stop(api: PluginApi<{ jsonStorage: Settings }>) {
+		pluginRuntimeActive = false
+		// Finish through the same JS path so participant metadata is retained;
+		// native Plugin.stop() runs only after this lifecycle resolves.
+		await finalizeRecorderOnPluginStop()
 		updateDiagnostics({ jsState: 'stopped' })
 		api.plugin.requireReload()
 	},

@@ -17,11 +17,21 @@ import {
 import { formatDuration } from './pure/format'
 import { PresenceTracker, speakingIntervalsArray } from './pure/timeline'
 import {
+	callDataMethod,
+	isBoundedControlButtonList,
+	isDiscordSnowflake,
+	isRecord,
+	ownValue,
+	safeDisplayText,
+} from './pure/validation'
+import {
 	addDiagnosticError,
 	diagnostics,
 	getSettings,
 	markHook,
 	PLUGIN_ID,
+	parseNativeStartResult,
+	parseNativeStatus,
 	recorderUi,
 	recordSpeakingEvent,
 	setRecorderUi,
@@ -132,9 +142,14 @@ export function useRecorderUiTick(): number {
 
 export function currentVoiceChannelId(): string | undefined {
 	try {
-		const id = safeStore('SelectedChannelStore')?.getVoiceChannelId?.()
-		if (id) return String(id)
-	} catch {}
+		const id: unknown = callDataMethod(
+			safeStore('SelectedChannelStore'),
+			'getVoiceChannelId',
+		)
+		if (isDiscordSnowflake(id)) return id
+	} catch (error) {
+		addDiagnosticError('SelectedChannelStore', error)
+	}
 	return undefined
 }
 
@@ -161,8 +176,10 @@ function participantsNow(channelId: string): ParticipantInfo[] {
 	if (!channel) return []
 	return getVoiceParticipants(channel, getSettings().showAvatars).map(p => ({
 		userId: p.id,
-		username: p.username,
-		displayName: p.name,
+		// Keep bounded originals in metadata; the player derives a safe display
+		// projection and flags invisible formatting. IDs remain the identity.
+		username: p.username.slice(0, 256),
+		displayName: p.name.slice(0, 256),
 	}))
 }
 
@@ -172,10 +189,34 @@ function participantsNow(channelId: string): ParticipantInfo[] {
 
 let tracker: PresenceTracker | null = null
 let presenceTimer: ReturnType<typeof setInterval> | undefined
+let captureProbeTimer: ReturnType<typeof setTimeout> | undefined
+let recorderRuntimeActive = false
+let recorderStartInFlight = false
+let recorderStartCompletion: Promise<void> | undefined
+let recorderStopInFlight = false
+let recorderStopTask: Promise<NativeStopResult | null> | undefined
+
+/** Lifecycle gate for non-React timers and new capture starts. */
+export function activateRecorderRuntime() {
+	recorderRuntimeActive = true
+}
+
+/** Stops module-level timers before the Valenced plugin is unloaded. */
+export function shutdownRecorderRuntime() {
+	recorderRuntimeActive = false
+	stopPresencePoll()
+	if (captureProbeTimer) clearTimeout(captureProbeTimer)
+	captureProbeTimer = undefined
+}
 
 function startPresencePoll(channelId: string) {
 	stopPresencePoll()
+	if (!recorderRuntimeActive) return
 	const timer = setInterval(() => {
+		if (!recorderRuntimeActive) {
+			stopPresencePoll()
+			return
+		}
 		const session = recorderUi.session
 		if (!session || recorderUi.state !== 'recording' || !tracker) return
 		try {
@@ -211,7 +252,8 @@ function SpeakingProbe({
 }) {
 	const speaking = hookFn({ userId })
 	useEffect(() => {
-		recordSpeakingEvent(userId, Boolean(speaking), timelineMs())
+		if (typeof speaking === 'boolean')
+			recordSpeakingEvent(userId, speaking, timelineMs())
 	}, [userId, speaking])
 	return null
 }
@@ -245,7 +287,7 @@ function useSpeakingHookAvailable(): boolean {
 // ---------------------------------------------------------------------------
 
 function summarizeStatus(status: NativeStatus): string {
-	const webrtcBytes = Number(status.webRtcCapturedBytes ?? 0)
+	const webrtcBytes = status.webRtcCapturedBytes ?? 0
 	const trackInventory = status.trackInventory ?? []
 	const writeCalls = Number(
 		status.audioTrackWriteCalls ??
@@ -285,6 +327,26 @@ function summarizeStatus(status: NativeStatus): string {
 }
 
 export async function startRecording(channelId: string): Promise<boolean> {
+	if (!isDiscordSnowflake(channelId)) {
+		toast('ID do canal inválido; a gravação não foi iniciada.', 'critical')
+		return false
+	}
+	if (
+		recorderStartInFlight ||
+		recorderStopInFlight ||
+		recorderUi.state === 'preparing' ||
+		recorderUi.state === 'recording' ||
+		recorderUi.state === 'stopping'
+	) {
+		return false
+	}
+	if (!recorderRuntimeActive) {
+		toast(
+			'O plugin está sendo desativado; não é possível iniciar uma gravação.',
+			'critical',
+		)
+		return false
+	}
 	const settings = getSettings()
 	if (!settings.captureCallAudio && !settings.captureLocalMic) {
 		setRecorderUi({
@@ -294,6 +356,12 @@ export async function startRecording(channelId: string): Promise<boolean> {
 		toast('Ative a captura de áudio nas configurações.', 'critical')
 		return false
 	}
+	recorderStartInFlight = true
+	let finishStart: () => void = () => {}
+	const startCompletion = new Promise<void>(resolve => {
+		finishStart = resolve
+	})
+	recorderStartCompletion = startCompletion
 	setRecorderUi({
 		state: 'preparing',
 		detail: 'Preparando o capturador...',
@@ -302,24 +370,29 @@ export async function startRecording(channelId: string): Promise<boolean> {
 	try {
 		// Calibrate JS performance.now() against the native monotonic clock.
 		const before = perfNow()
-		const clockNanos = Number(callNativeMethodSync(CLOCK, []))
+		const clockValue: unknown = callNativeMethodSync(CLOCK, [])
+		const clockNanos = clockValue
 		const after = perfNow()
-		if (!Number.isFinite(clockNanos) || clockNanos <= 0) {
+		if (
+			typeof clockNanos !== 'number' ||
+			!Number.isSafeInteger(clockNanos) ||
+			clockNanos <= 0
+		) {
 			throw new Error('O relógio monotônico nativo não respondeu.')
 		}
 		const nativeOffsetMs = clockNanos / 1_000_000 - (before + after) / 2
 		const jsPerfAtStartMs = (before + after) / 2
 
-		const started = await callNativeMethod(START, [
+		const startedRaw: unknown = await callNativeMethod(START, [
 			settings.includeNonVoiceSounds,
 			settings.captureCallAudio,
 			settings.captureLocalMic,
 		])
+		const started = parseNativeStartResult(startedRaw)
 		const remoteHooks =
-			Number(started.hookedMethods ?? 0) +
-			Number(started.webRtcSinkMethodHooks ?? 0)
+			(started.hookedMethods ?? 0) + (started.webRtcSinkMethodHooks ?? 0)
 		const localHooks = settings.captureLocalMic
-			? Number(started.microphoneReadHooks ?? 0)
+			? (started.microphoneReadHooks ?? 0)
 			: 0
 		if (!started.started || remoteHooks + localHooks < 1) {
 			throw new Error(
@@ -337,9 +410,8 @@ export async function startRecording(channelId: string): Promise<boolean> {
 				sessionId: '',
 				channelId,
 				startedAtWallMs: Date.now(),
-				startedElapsedNanos: Number(
+				startedElapsedNanos:
 					started.startedElapsedRealtimeNanos ?? clockNanos,
-				),
 				jsPerfAtStartMs,
 				nativeOffsetMs,
 				participants: tracker.list(),
@@ -349,20 +421,28 @@ export async function startRecording(channelId: string): Promise<boolean> {
 		startPresencePoll(channelId)
 		updateDiagnostics({
 			kotlinState: 'ok (recording.start)',
-			captureHook: summarizeStatus(started as NativeStatus),
+			captureHook: summarizeStatus(started),
 		})
 		// A created session is not proof of audio: verify real samples arrive
 		// before the UI treats the recording as actually capturing.
-		setTimeout(() => {
+		if (captureProbeTimer) clearTimeout(captureProbeTimer)
+		captureProbeTimer = setTimeout(() => {
+			captureProbeTimer = undefined
+			if (!recorderRuntimeActive) return
 			void (async () => {
 				if (recorderUi.state !== 'recording' || !recorderUi.session)
 					return
 				try {
-					const status = await callNativeMethod(STATUS, [])
+					const statusRaw: unknown = await callNativeMethod(
+						STATUS,
+						[],
+					)
+					const status = parseNativeStatus(statusRaw)
+					if (!recorderRuntimeActive) return
 					const total =
-						Number(status.webRtcCapturedBytes ?? 0) +
-						Number(status.capturedBytes ?? 0) +
-						Number(status.microphoneCapturedBytes ?? 0)
+						(status.webRtcCapturedBytes ?? 0) +
+						(status.capturedBytes ?? 0) +
+						(status.microphoneCapturedBytes ?? 0)
 					updateDiagnostics({
 						recorderSamples: String(total),
 						captureHook: summarizeStatus(status),
@@ -375,12 +455,18 @@ export async function startRecording(channelId: string): Promise<boolean> {
 							detail: 'Sessão aberta, mas sem amostras ainda. O diagnóstico separa hooks instalados de chamadas reais; fale na call e aguarde alguns segundos para confirmar a captura.',
 						})
 					}
-				} catch {}
+				} catch (error) {
+					addDiagnosticError('Verificação de captura', error)
+				}
 			})()
 		}, 2500)
 		toast('Gravação iniciada.', 'success')
 		return true
 	} catch (error) {
+		stopPresencePoll()
+		if (captureProbeTimer) clearTimeout(captureProbeTimer)
+		captureProbeTimer = undefined
+		tracker = null
 		const entry = addDiagnosticError('Gravador (start)', error)
 		updateDiagnostics({ kotlinState: `unavailable: ${entry}` })
 		setRecorderUi({
@@ -388,13 +474,106 @@ export async function startRecording(channelId: string): Promise<boolean> {
 			detail: 'Não foi possível iniciar o capturador nativo. Veja o diagnóstico.',
 		})
 		return false
+	} finally {
+		recorderStartInFlight = false
+		finishStart()
+		if (recorderStartCompletion === startCompletion) {
+			recorderStartCompletion = undefined
+		}
 	}
 }
 
-export async function stopRecording(): Promise<NativeStopResult | null> {
+function parseNativeStopResult(value: unknown): NativeStopResult {
+	if (!isRecord(value)) {
+		throw new Error(
+			'Resposta nativa de finalização inválida; resultado não confiável.',
+		)
+	}
+	const parsed: NativeStopResult = {}
+	const booleanKeys = [
+		'saved',
+		'hasAudio',
+		'hasVideo',
+		'hasRemoteCallAudio',
+		'hasLocalVoice',
+	] as const
+	for (const key of booleanKeys) {
+		const field = ownValue(value, key)
+		if (field !== undefined && typeof field !== 'boolean')
+			throw new Error(`Campo nativo inválido: ${key}`)
+		if (typeof field === 'boolean') parsed[key] = field
+	}
+	const numberKeys = [
+		'capturedBytes',
+		'primaryTrackCapturedBytes',
+		'microphoneCapturedBytes',
+		'droppedChunks',
+		'incompatibleFormatChunks',
+		'remoteTrackCount',
+		'remoteCapturedBytes',
+		'webRtcCapturedBytes',
+		'webRtcTrackCount',
+		'webRtcAddSinkHooks',
+		'webRtcSinkMethodHooks',
+		'videoBytes',
+	] as const
+	for (const key of numberKeys) {
+		const field = ownValue(value, key)
+		if (
+			field !== undefined &&
+			(typeof field !== 'number' ||
+				!Number.isSafeInteger(field) ||
+				field < 0)
+		)
+			throw new Error(`Campo nativo inválido: ${key}`)
+		if (typeof field === 'number') parsed[key] = field
+	}
+	const stringKeys = [
+		'fileName',
+		'uri',
+		'location',
+		'webRtcDiscoveryError',
+		'videoFileName',
+		'videoUri',
+		'videoError',
+		'error',
+	] as const
+	for (const key of stringKeys) {
+		const field = ownValue(value, key)
+		if (
+			field !== undefined &&
+			field !== null &&
+			(typeof field !== 'string' || field.length > 2048)
+		)
+			throw new Error(`Campo nativo inválido: ${key}`)
+		if (typeof field === 'string') {
+			if (
+				(key === 'fileName' || key === 'videoFileName') &&
+				!/^[A-Za-z0-9_-]{1,96}\.(?:zip|mp4)$/.test(field)
+			)
+				throw new Error(`Nome de arquivo nativo inválido: ${key}`)
+			if (
+				(key === 'uri' || key === 'videoUri') &&
+				!/^(?:content|file):\/\//.test(field)
+			)
+				throw new Error(`URI nativa inválida: ${key}`)
+			parsed[key] =
+				key === 'webRtcDiscoveryError' ||
+				key === 'location' ||
+				key === 'error'
+					? safeDisplayText(field, 512)
+					: field
+		} else if (field === null && key === 'error') parsed.error = null
+	}
+	return parsed
+}
+
+async function performStopRecording(): Promise<NativeStopResult | null> {
 	const session = recorderUi.session
 	setRecorderUi({ state: 'stopping', detail: 'Finalizando WAV/MP4...' })
 	stopPresencePoll()
+	if (captureProbeTimer) clearTimeout(captureProbeTimer)
+	captureProbeTimer = undefined
 	try {
 		const durationMs = Math.round(timelineMs())
 		const participants = tracker?.list() ?? session?.participants ?? []
@@ -434,9 +613,25 @@ export async function stopRecording(): Promise<NativeStopResult | null> {
 				includeNonVoiceAudio: getSettings().includeNonVoiceSounds,
 			},
 		}
-		const result: NativeStopResult = await callNativeMethod(STOP, [
-			JSON.stringify(metadata),
+		let metadataJson = JSON.stringify(metadata)
+		if (metadataJson.length > 16 * 1024 * 1024) {
+			// Never strand the native recorder merely because optional timeline
+			// metadata grew too large; finalize audio with an explicit warning.
+			metadataJson = JSON.stringify({
+				startedAt: metadata.startedAt,
+				clock: metadata.clock,
+				participants: [],
+				participantEvents: [],
+				speakingIntervals: [],
+				metadataWarning:
+					'Metadados JS excederam 16 MiB; timeline omitida para finalizar a gravação.',
+				capture: metadata.capture,
+			})
+		}
+		const nativeResult: unknown = await callNativeMethod(STOP, [
+			metadataJson,
 		])
+		const result = parseNativeStopResult(nativeResult)
 		updateDiagnostics({
 			recorderSamples: String(
 				result.remoteCapturedBytes ?? result.capturedBytes ?? 0,
@@ -479,6 +674,36 @@ export async function stopRecording(): Promise<NativeStopResult | null> {
 	}
 }
 
+/** Share one native stop/finalize operation between every UI surface and unload. */
+export function stopRecording(): Promise<NativeStopResult | null> {
+	if (recorderStopTask) return recorderStopTask
+	if (recorderStartInFlight || recorderUi.state !== 'recording') {
+		return Promise.resolve(null)
+	}
+	recorderStopInFlight = true
+	const task = Promise.resolve().then(performStopRecording)
+	recorderStopTask = task.finally(() => {
+		recorderStopInFlight = false
+		recorderStopTask = undefined
+	})
+	return recorderStopTask
+}
+
+/** Finalize an active recording before Valenced tears down the native half. */
+export async function finalizeRecorderOnPluginStop(): Promise<void> {
+	// Close the lifecycle gate and stop timers immediately, even if an in-flight
+	// native start or finalization takes time. Keep the tracker until the final
+	// metadata snapshot has been passed to native finish().
+	shutdownRecorderRuntime()
+	// If disable races an in-flight native start, let it settle while the native
+	// half is still available, then finalize the resulting session if necessary.
+	if (recorderStartCompletion) await recorderStartCompletion
+	if (recorderUi.state === 'recording' || recorderUi.state === 'stopping') {
+		await stopRecording()
+	}
+	tracker = null
+}
+
 export function openRecorderSheet(channelId: string) {
 	ActionSheetActionCreators.openLazy(
 		Promise.resolve({ default: RecorderSheet }),
@@ -510,14 +735,18 @@ export interface ControlButtonDescriptor {
 export function insertRecButton(
 	buttons: ControlButtonDescriptor[],
 ): ControlButtonDescriptor[] {
-	if (!Array.isArray(buttons)) return buttons
-	if (buttons.some(b => b?.key === REC_BUTTON_KEY)) return buttons
-	if (!buttons.some(b => String(b?.key ?? '').startsWith('connected-')))
+	if (!isBoundedControlButtonList(buttons, 63)) return buttons
+	if (buttons.some(b => b.key === REC_BUTTON_KEY)) return buttons
+	if (
+		!buttons.some(
+			b => typeof b.key === 'string' && b.key.startsWith('connected-'),
+		)
+	)
 		return buttons
 
 	const micIndex = buttons.findIndex(b =>
 		['connected-mic', 'connected-ptt', 'connected-video'].includes(
-			String(b?.key),
+			b.key as string,
 		),
 	)
 	const anchorIndex = Math.max(micIndex, 0)
@@ -719,7 +948,10 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 			toast('Entre em uma call de servidor para gravar.', 'critical')
 			return
 		}
-		// The sheet itself is the deliberate context; start without re-confirming.
+		if (getSettings().confirmBeforeRecord) {
+			openRecorderSheet(target)
+			return
+		}
 		await startRecording(target)
 	}
 
@@ -764,7 +996,9 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 					marginTop: 2,
 				}}
 			>
-				REC/STOP sem sair daqui (sincronizado com a barra).
+				REC/STOP sem sair daqui (sincronizado com a barra). Ao parar, o
+				plugin exporta o áudio e os metadados da sessão para
+				Downloads/Valenced Calls.
 			</Text>
 			<View
 				style={{
@@ -859,7 +1093,9 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 		if (state !== 'idle') return
 		try {
 			setPreview(participantsNow(channelId))
-		} catch {}
+		} catch (error) {
+			addDiagnosticError('Prévia de participantes', error)
+		}
 	}, [channelId, state])
 
 	useEffect(() => {
@@ -880,15 +1116,23 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 	useEffect(() => {
 		if (state !== 'recording') return
 		let cancelled = false
+		let pollErrorReported = false
 		const poll = async () => {
 			try {
-				const status = await callNativeMethod(STATUS, [])
+				const statusRaw: unknown = await callNativeMethod(STATUS, [])
+				const status = parseNativeStatus(statusRaw)
 				if (cancelled) return
 				setNativeLine(
 					`remoto ${status.webRtcCapturedBytes ?? 0} B (webrtc) · saída ${status.capturedBytes ?? 0} B · mic ${status.microphoneCapturedBytes ?? 0} B · descartados ${status.droppedChunks ?? 0}`,
 				)
 				updateDiagnostics({ captureHook: summarizeStatus(status) })
-			} catch {}
+				pollErrorReported = false
+			} catch (error) {
+				if (!pollErrorReported) {
+					addDiagnosticError('Status periódico do gravador', error)
+					pollErrorReported = true
+				}
+			}
 		}
 		void poll()
 		const timer = setInterval(() => void poll(), 3000)
@@ -955,7 +1199,11 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 						Grava as vozes remotas e observa o microfone já aberto
 						pelo Discord. Quando o WebRTC não está disponível, o
 						fallback pode incluir outros sons de mídia do próprio
-						Discord. Avise as pessoas da call antes de gravar.
+						Discord. Antes de iniciar, avise e obtenha consentimento
+						dos participantes: o plugin não coleta esse
+						consentimento. Ao parar, o ZIP com áudio, IDs/nomes e
+						linha do tempo de presença/fala e, quando possível, um
+						MP4 são exportados para Downloads/Valenced Calls.
 					</Text>
 				) : null}
 

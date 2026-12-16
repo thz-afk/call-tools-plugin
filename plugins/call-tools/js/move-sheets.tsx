@@ -10,12 +10,18 @@ import {
 	getCurrentUserId,
 	getGuildVoiceChannels,
 	getVoiceParticipants,
+	isVoiceChannelType,
 	PERMISSION_CONNECT,
 	PERMISSION_MOVE_MEMBERS,
 	patchMemberVoiceChannel,
 	toast,
 } from './discord'
 import { moveMembersSequentially } from './pure/move-logic'
+import {
+	isBoundedControlButtonList,
+	isDiscordSnowflake,
+	safeDisplayText,
+} from './pure/validation'
 import { currentVoiceChannelId, SheetRecorderSection } from './recorder'
 import { getSettings, markHook } from './shared'
 import type { VoiceDestination, VoiceParticipantInfo } from './discord'
@@ -120,8 +126,18 @@ const styles = {
 	destMeta: { color: '#949ba4', fontSize: 11, marginTop: 2 },
 }
 
-function wait(ms: number): Promise<void> {
-	return new Promise(resolve => setTimeout(resolve, ms))
+function wait(ms: number, isCancelled?: () => boolean): Promise<void> {
+	return new Promise(resolve => {
+		const deadline = Date.now() + ms
+		const poll = () => {
+			if (isCancelled?.() || Date.now() >= deadline) {
+				resolve()
+				return
+			}
+			setTimeout(poll, Math.min(250, Math.max(1, deadline - Date.now())))
+		}
+		poll()
+	})
 }
 
 export function openMoveSheet(sourceChannelId: string, guildId: string) {
@@ -163,10 +179,13 @@ function MemberRow({
 			)}
 			<View style={{ flex: 1, marginLeft: 10, marginRight: 10 }}>
 				<Text style={styles.name} numberOfLines={1}>
-					{participant.name}
+					{safeDisplayText(participant.name)}
+					{participant.nameHasHiddenFormatting ? ' ⚠' : ''}
 				</Text>
 				<Text style={styles.username} numberOfLines={1}>
-					@{participant.username}
+					@{safeDisplayText(participant.username)}
+					{participant.usernameHasHiddenFormatting ? ' ⚠' : ''} · ID{' '}
+					{participant.id}
 				</Text>
 			</View>
 			<View
@@ -201,6 +220,7 @@ export function MoveSheet({
 	const [results, setResults] = useState<MoveAttemptResult[]>([])
 	const [moving, setMoving] = useState(false)
 	const cancelRef = useRef(false)
+	const movingRef = useRef(false)
 	const [loadError, setLoadError] = useState<string | null>(null)
 	const { height: windowHeight } = useWindowDimensions()
 
@@ -228,9 +248,9 @@ export function MoveSheet({
 				setLoadError(
 					'Nenhum participante encontrado na call de origem.',
 				)
-		} catch (error) {
+		} catch {
 			setLoadError(
-				`Não foi possível ler os participantes: ${String(error)}`,
+				'Não foi possível validar a lista de participantes nesta versão do Discord.',
 			)
 		}
 	}, [sourceChannel, sourceChannelId, effectiveGuildId, currentUserId])
@@ -269,23 +289,62 @@ export function MoveSheet({
 	}
 
 	const confirmMove = async (destination: VoiceDestination) => {
-		const destinationRecord = getChannelRecord(destination.id)
+		if (movingRef.current) return
 		if (
-			canWithPermission(PERMISSION_CONNECT, destinationRecord) === false
+			!isDiscordSnowflake(effectiveGuildId) ||
+			!isDiscordSnowflake(sourceChannelId) ||
+			!isDiscordSnowflake(destination.id) ||
+			chosen.length === 0 ||
+			chosen.some(person => !isDiscordSnowflake(person.id))
 		) {
-			toast('Sem permissão de conexão no canal de destino.', 'critical')
+			toast('A seleção ou os IDs dos canais não são válidos.', 'critical')
 			return
 		}
+		if (
+			destination.id === sourceChannelId ||
+			!isVoiceChannelType(destination.type)
+		) {
+			toast(
+				'O destino precisa ser outro canal de voz do mesmo servidor.',
+				'critical',
+			)
+			return
+		}
+
+		const destinationRecord = getChannelRecord(destination.id)
+		const sourceRecord = getChannelRecord(sourceChannelId)
+		if (
+			!destinationRecord ||
+			!sourceRecord ||
+			channelGuildId(destinationRecord) !== effectiveGuildId ||
+			channelGuildId(sourceRecord) !== effectiveGuildId ||
+			!isVoiceChannelType(destinationRecord.type)
+		) {
+			toast(
+				'Não foi possível validar a origem e o destino no mesmo servidor.',
+				'critical',
+			)
+			return
+		}
+		if (
+			canWithPermission(PERMISSION_MOVE_MEMBERS, sourceRecord) !== true ||
+			canWithPermission(PERMISSION_CONNECT, destinationRecord) !== true
+		) {
+			toast(
+				'Permissões MOVE_MEMBERS e CONNECT precisam ser confirmadas antes da movimentação.',
+				'critical',
+			)
+			return
+		}
+
+		movingRef.current = true
 		setScreen('result')
 		setMoving(true)
 		setResults([])
 		cancelRef.current = false
-		const source =
-			sourceChannel ??
-			({ id: sourceChannelId, guild_id: effectiveGuildId } as never)
 		try {
 			const outcomes = await moveMembersSequentially(
-				chosen.map(p => p.id),
+				chosen.map(person => person.id),
 				{
 					patch: userId =>
 						patchMemberVoiceChannel(
@@ -293,10 +352,36 @@ export function MoveSheet({
 							userId,
 							destination.id,
 						),
-					isStillInSource: userId =>
-						getVoiceParticipants(source, false).some(
-							p => p.id === userId,
-						),
+					isStillInSource: userId => {
+						const currentSource =
+							getChannelRecord(sourceChannelId) ?? sourceRecord
+						return getVoiceParticipants(currentSource, false).some(
+							person => person.id === userId,
+						)
+					},
+					canMove: () => {
+						const currentSource = getChannelRecord(sourceChannelId)
+						const currentDestination = getChannelRecord(
+							destination.id,
+						)
+						return (
+							!!currentSource &&
+							!!currentDestination &&
+							channelGuildId(currentSource) ===
+								effectiveGuildId &&
+							channelGuildId(currentDestination) ===
+								effectiveGuildId &&
+							isVoiceChannelType(currentDestination.type) &&
+							canWithPermission(
+								PERMISSION_MOVE_MEMBERS,
+								currentSource,
+							) === true &&
+							canWithPermission(
+								PERMISSION_CONNECT,
+								currentDestination,
+							) === true
+						)
+					},
 					wait,
 					onProgress: result => {
 						setResults(previous => [...previous, result])
@@ -311,11 +396,15 @@ export function MoveSheet({
 				'critical',
 			)
 		} finally {
+			movingRef.current = false
 			setMoving(false)
 		}
 	}
 
-	const close = () => ActionSheetActionCreators.hideActionSheet(sheetKey)
+	const close = () => {
+		if (movingRef.current) cancelRef.current = true
+		ActionSheetActionCreators.hideActionSheet(sheetKey)
+	}
 	const nameOf = (userId: string) =>
 		participants.find(p => p.id === userId)?.name ?? userId
 
@@ -380,11 +469,10 @@ export function MoveSheet({
 							acontece um por um, com verificação da call de
 							origem antes de cada requisição.
 						</Text>
-						{movePermission === false ? (
+						{movePermission !== true ? (
 							<Text style={styles.errorText}>
-								Você não tem permissão MOVE_MEMBERS neste
-								servidor. A seleção continua visível, mas a
-								movimentação será recusada.
+								A permissão MOVE_MEMBERS não pôde ser confirmada
+								neste canal; a movimentação ficará bloqueada.
 							</Text>
 						) : null}
 						{loadError ? (
@@ -421,11 +509,15 @@ export function MoveSheet({
 								style={[
 									styles.button,
 									styles.primaryButton,
-									chosen.length === 0
+									chosen.length === 0 ||
+									movePermission !== true
 										? styles.disabledButton
 										: null,
 								]}
-								disabled={chosen.length === 0}
+								disabled={
+									chosen.length === 0 ||
+									movePermission !== true
+								}
 								onPress={loadDestinations}
 							>
 								<Text style={styles.primaryText}>
@@ -439,7 +531,8 @@ export function MoveSheet({
 				{screen === 'destinations' && (
 					<>
 						<Text style={styles.subtitle}>
-							Mover {chosen.map(p => p.name).join(', ')} para:
+							Selecionados: {chosen.length}. Escolha um destino
+							para revisar a operação.
 						</Text>
 						{loadingDestinations ? (
 							<Text style={styles.hint}>
@@ -452,9 +545,7 @@ export function MoveSheet({
 							</Text>
 						) : null}
 						<BottomSheetScrollView
-							style={{
-								flex: 1,
-							}}
+							style={{ flex: 1 }}
 							contentContainerStyle={{ paddingBottom: 8 }}
 							keyboardShouldPersistTaps="handled"
 							showsVerticalScrollIndicator={true}
@@ -462,11 +553,16 @@ export function MoveSheet({
 							{destinations.map(destination => {
 								const isConfirming =
 									confirmDestination?.id === destination.id
+								const destinationRecord = getChannelRecord(
+									destination.id,
+								)
 								const connectOk =
 									canWithPermission(
 										PERMISSION_CONNECT,
-										getChannelRecord(destination.id),
-									) !== false
+										destinationRecord,
+									) === true &&
+									channelGuildId(destinationRecord) ===
+										effectiveGuildId
 								return (
 									<View key={destination.id}>
 										<Pressable
@@ -479,7 +575,9 @@ export function MoveSheet({
 										>
 											<View style={{ flex: 1 }}>
 												<Text style={styles.name}>
-													{destination.name}
+													{safeDisplayText(
+														destination.name,
+													)}
 												</Text>
 												<Text style={styles.destMeta}>
 													{destination.type === 13
@@ -490,7 +588,7 @@ export function MoveSheet({
 														: ''}
 													{connectOk
 														? ''
-														: ' · sem permissão de conexão'}
+														: ' · permissão CONNECT não confirmada'}
 												</Text>
 											</View>
 											<Text
@@ -503,43 +601,88 @@ export function MoveSheet({
 											</Text>
 										</Pressable>
 										{isConfirming ? (
-											<View style={styles.buttons}>
-												<Pressable
-													style={[
-														styles.button,
-														styles.cancelButton,
-													]}
-													onPress={() =>
-														setConfirmDestination(
-															null,
+											<View
+												style={{
+													paddingHorizontal: 10,
+													paddingBottom: 10,
+												}}
+											>
+												<Text style={styles.hint}>
+													Prévia: {chosen.length}{' '}
+													participante(s) sairão de “
+													{safeDisplayText(
+														sourceChannel?.name ??
+															sourceChannelId,
+													)}
+													” e irão para “
+													{safeDisplayText(
+														destination.name,
+													)}
+													”.
+													{`\n\n`}
+													{chosen
+														.map(
+															person =>
+																`${safeDisplayText(person.name)}${person.nameHasHiddenFormatting ? ' [caracteres invisíveis]' : ''} (@${safeDisplayText(person.username)}) — ID ${person.id}`,
 														)
-													}
-												>
-													<Text
-														style={
-															styles.cancelText
+														.join('\n')}
+													{`\n\n`}Os nomes são rótulos
+													mutáveis; os IDs identificam
+													os destinatários. O Discord
+													continua validando
+													autorização no servidor.
+												</Text>
+												<View style={styles.buttons}>
+													<Pressable
+														style={[
+															styles.button,
+															styles.cancelButton,
+														]}
+														onPress={() =>
+															setConfirmDestination(
+																null,
+															)
 														}
 													>
-														Voltar
-													</Text>
-												</Pressable>
-												<Pressable
-													style={[
-														styles.button,
-														styles.primaryButton,
-													]}
-													onPress={() =>
-														confirmMove(destination)
-													}
-												>
-													<Text
-														style={
-															styles.primaryText
+														<Text
+															style={
+																styles.cancelText
+															}
+														>
+															Voltar
+														</Text>
+													</Pressable>
+													<Pressable
+														style={[
+															styles.button,
+															styles.primaryButton,
+															!connectOk ||
+															movePermission !==
+																true
+																? styles.disabledButton
+																: null,
+														]}
+														disabled={
+															!connectOk ||
+															movePermission !==
+																true
+														}
+														onPress={() =>
+															void confirmMove(
+																destination,
+															)
 														}
 													>
-														Mover um por um
-													</Text>
-												</Pressable>
+														<Text
+															style={
+																styles.primaryText
+															}
+														>
+															Confirmar
+															movimentação
+														</Text>
+													</Pressable>
+												</View>
 											</View>
 										) : null}
 									</View>
@@ -581,7 +724,8 @@ export function MoveSheet({
 										}
 									>
 										{result.ok ? '✓' : '✗'}{' '}
-										{nameOf(result.userId)}
+										{nameOf(result.userId)} · ID{' '}
+										{result.userId}
 									</Text>
 									<Text style={styles.hint}>
 										{result.message}
@@ -653,12 +797,24 @@ export interface MoveSource {
  * empty without explanation.
  */
 export function openMovePicker(source: MoveSource): boolean {
-	if (!source?.id || !source?.guildId) {
+	if (
+		!isDiscordSnowflake(source?.id) ||
+		!isDiscordSnowflake(source?.guildId)
+	) {
 		markHook('move.open', 'invalid source')
 		toast('Não consegui identificar o canal de origem.', 'critical')
 		return false
 	}
 	const record = getChannelRecord(source.id)
+	if (
+		!record ||
+		channelGuildId(record) !== source.guildId ||
+		!isVoiceChannelType(record.type)
+	) {
+		markHook('move.open', 'source channel not validated')
+		toast('Não consegui validar o canal de voz de origem.', 'critical')
+		return false
+	}
 	const participants = record
 		? getVoiceParticipants(record, false).filter(
 				p => p.id !== getCurrentUserId(),
@@ -750,9 +906,13 @@ export function MoveModeButton({
 export function insertMoveButton(
 	buttons: ControlButtonDescriptor[],
 ): ControlButtonDescriptor[] {
-	if (!Array.isArray(buttons)) return buttons
-	if (buttons.some(b => b?.key === MOVE_BUTTON_KEY)) return buttons
-	if (!buttons.some(b => String(b?.key ?? '').startsWith('connected-')))
+	if (!isBoundedControlButtonList(buttons, 64)) return buttons
+	if (buttons.some(b => b.key === MOVE_BUTTON_KEY)) return buttons
+	if (
+		!buttons.some(
+			b => typeof b.key === 'string' && b.key.startsWith('connected-'),
+		)
+	)
 		return buttons
 
 	const anchorIndex = buttons.findIndex(b =>
@@ -761,7 +921,7 @@ export function insertMoveButton(
 			'connected-mic',
 			'connected-ptt',
 			'connected-video',
-		].includes(String(b?.key)),
+		].includes(b.key as string),
 	)
 	const anchorPos = Math.max(anchorIndex, 0)
 	const anchor = buttons[anchorPos]

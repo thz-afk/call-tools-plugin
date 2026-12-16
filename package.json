@@ -1,13 +1,13 @@
 {
 	"name": "modera-mobile-discord",
-	"version": "0.2.16",
+	"version": "0.2.17",
 	"private": true,
 	"type": "module",
 	"scripts": {
 		"build:js": "valenced-plugin build",
 		"build:js:dev": "valenced-plugin build --dev",
 		"typecheck": "tsc -p plugins/call-tools/tsconfig.json",
-		"test:ts": "node --experimental-strip-types --test tests/timeline.test.ts tests/move-logic.test.ts",
+		"test:ts": "node --experimental-strip-types --test tests/timeline.test.ts tests/move-logic.test.ts tests/security.test.ts",
 		"lint": "biome check plugins/call-tools/js tests"
 	},
 	"dependencies": {

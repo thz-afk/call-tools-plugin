@@ -29,6 +29,7 @@ import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,7 +43,62 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val PLUGIN_ID = "dev.valenced.call-tools"
 private const val PENDING_WRITE_KEY = "dev.valenced.call-tools.pending-write"
+// Existing 3 GiB per-track ceiling also applies as a shared per-session quota.
 private const val MAX_RECORDING_BYTES = 3L * 1024L * 1024L * 1024L
+private const val MAX_METADATA_CHARS = 16 * 1024 * 1024
+private const val MAX_METADATA_DEPTH = 16
+// Each independent sink owns a writer thread. Cap each capture-source family at
+// 32 writers; the offline player can still read older exports with more tracks.
+private const val MAX_AUDIO_TRACK_IDENTITIES = 32
+private const val MAX_PENDING_AUDIO_BYTES_PER_FAMILY = 8L * 1024L * 1024L
+
+/** Returns normalized JSON plus a bounded warning when bridge metadata is unusable. */
+private fun parseRecordingMetadata(raw: String): Pair<JSONObject, String?> {
+    if (raw.length > MAX_METADATA_CHARS) {
+        return JSONObject() to "Metadata payload exceeded the 16 MiB safety bound; participant metadata was omitted."
+    }
+    var depth = 0
+    var structuralTokens = 0
+    var inString = false
+    var escaped = false
+    for (ch in raw) {
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                ch == '\\' -> escaped = true
+                ch == '"' -> inString = false
+            }
+        } else {
+            when (ch) {
+                '"' -> inString = true
+                '{', '[', '}', ']', ',', ':' -> {
+                    structuralTokens++
+                    if (structuralTokens > 1_500_000) {
+                        return JSONObject() to "Metadata structural token count exceeded the safety bound; participant metadata was omitted."
+                    }
+                    if (ch == '{' || ch == '[') {
+                        depth++
+                        if (depth > MAX_METADATA_DEPTH) {
+                            return JSONObject() to "Metadata nesting exceeded the depth-16 safety bound; participant metadata was omitted."
+                        }
+                    } else if (ch == '}' || ch == ']') {
+                        depth--
+                        if (depth < 0) return JSONObject() to "Malformed metadata structure; participant metadata was omitted."
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+    if (inString || depth != 0) {
+        return JSONObject() to "Malformed metadata structure; participant metadata was omitted."
+    }
+    return try {
+        JSONObject(raw) to null
+    } catch (_: Exception) {
+        JSONObject() to "Metadata was not valid JSON; participant metadata was omitted."
+    }
+}
 
 /**
  * Native half of Call Tools. The hook only observes AudioTrack.write buffers and never modifies
@@ -138,14 +194,24 @@ val callToolsNativePlugin = plugin {
         }
 
         registerNativeMethod("$PLUGIN_ID.recording.start") { args ->
-            val includeNonVoice = args.getOrNull(0) as? Boolean ?: false
-            val captureAudio = args.getOrNull(1) as? Boolean ?: true
-            val captureLocalMic = args.getOrNull(2) as? Boolean ?: true
-            activeController.start(includeNonVoice, captureAudio, captureLocalMic)
+            require(args.size == 3 && args.all { it is Boolean }) {
+                "recording.start requires exactly three boolean arguments; capture was not started."
+            }
+            activeController.start(
+                args[0] as Boolean,
+                args[1] as Boolean,
+                args[2] as Boolean,
+            )
         }
 
         registerNativeAsyncMethod("$PLUGIN_ID.recording.stop") { args ->
-            val metadata = args.firstOrNull()?.toString() ?: "{}"
+            // Stop remains available even when a caller sends malformed metadata;
+            // malformed bridge input is discarded and explicitly marked in export.
+            val metadata = if (args.size == 1 && args[0] is String) {
+                args[0] as String
+            } else {
+                "{\"metadataWarning\":\"Invalid native bridge arguments; metadata omitted.\"}"
+            }
             activeController.finish(metadata)
         }
 
@@ -226,6 +292,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     @Volatile private var microphoneReadHooks = 0
     @Volatile private var microphoneReadHookFailures = 0
     private val microphoneSources = ConcurrentHashMap<Int, LongArray>()
+    private val trackIdentityLimitDrops = AtomicLong(0L)
     // Local speaking state comes from Discord's own speaking events on the JS
     // side; no RMS/VAD work runs on the microphone callback thread here.
     @Volatile private var includeNonVoiceAudio = false
@@ -233,16 +300,38 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     @Volatile private var hookFailures = 0
     @Volatile private var captureCallAudio = true
     private val lock = Any()
+    private val identityLock = Any()
     private val trackInventory = ConcurrentHashMap<Int, AudioTrackObservation>()
     private val additionalTrackSessions = ConcurrentHashMap<Int, AudioRecordingSession>()
     private val webRtcSessions = ConcurrentHashMap<Int, AudioRecordingSession>()
     private val webRtcSourceStats = ConcurrentHashMap<Int, LongArray>()
     private val webRtcAudioSeen = AtomicBoolean(false)
     private val primaryTrackIdentity = AtomicReference<Int?>(null)
+    @Volatile private var webRtcRecordingBudget: RecordingBudget? = null
+    @Volatile private var fallbackRecordingBudget: RecordingBudget? = null
+    @Volatile private var microphoneRecordingBudget: RecordingBudget? = null
+    @Volatile private var webRtcQueueBudget: RecordingBudget? = null
+    @Volatile private var fallbackQueueBudget: RecordingBudget? = null
+    @Volatile private var microphoneQueueBudget: RecordingBudget? = null
     @Volatile private var webRtcAddSinkHooks = 0
     @Volatile private var webRtcSinkMethodHooks = 0
     @Volatile private var webRtcDiscoveryError = ""
     @Volatile private var recordingDirectory: File? = null
+
+    /** One writer per observed identity, bounded to the offline player's supported track count. */
+    private fun <V : Any> boundedTrack(
+        map: ConcurrentHashMap<Int, V>,
+        identity: Int,
+        create: () -> V,
+    ): V? {
+        map[identity]?.let { return it }
+        return synchronized(identityLock) {
+            map[identity] ?: if (map.size >= MAX_AUDIO_TRACK_IDENTITIES) {
+                trackIdentityLimitDrops.updateAndGet { current -> if (current == Long.MAX_VALUE) current else current + 1L }
+                null
+            } else map.computeIfAbsent(identity) { create() }
+        }
+    }
 
     fun setContext(context: Context) {
         appContext = context
@@ -302,7 +391,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         val duplicate = source.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val byteCount = minOf(requested, duplicate.remaining())
         val aligned = byteCount - byteCount % (channels * bytesPerSample)
-        if (aligned <= 0) return
+        if (aligned <= 0 || !withinCaptureCallbackLimit(aligned.toLong())) return
         val raw = ByteArray(aligned)
         duplicate.limit(duplicate.position() + aligned)
         duplicate.get(raw)
@@ -316,15 +405,18 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         }
         val identity = sinkIdentity
         val directory = recordingDirectory ?: return
-        val target = webRtcSessions.computeIfAbsent(identity) {
-            AudioRecordingSession(directory, active.startedAt, "webrtc-track-$identity.wav", active.startElapsedRealtimeNanos)
-        }
+        val budget = webRtcRecordingBudget ?: return
+        val queueBudget = webRtcQueueBudget ?: return
+        val target = boundedTrack(webRtcSessions, identity) {
+            AudioRecordingSession(directory, active.startedAt, "webrtc-track-$identity.wav", active.startElapsedRealtimeNanos, budget, queueBudget)
+        } ?: return
         target.offer(pcm16, AudioSpec(sampleRate, channels), identity)
         webRtcAudioSeen.set(true)
-        val stats = webRtcSourceStats.computeIfAbsent(identity) { longArrayOf(0L, 0L, 0L) }
-        stats[0]++
-        stats[1] += pcm16.size.toLong()
-        stats[2] = android.os.SystemClock.elapsedRealtimeNanos()
+        boundedTrack(webRtcSourceStats, identity) { longArrayOf(0L, 0L, 0L) }?.let { stats ->
+            stats[0]++
+            stats[1] += pcm16.size.toLong()
+            stats[2] = android.os.SystemClock.elapsedRealtimeNanos()
+        }
     }
 
     fun start(includeNonVoice: Boolean, captureAudio: Boolean, captureLocalMic: Boolean): Map<String, Any> = synchronized(lock) {
@@ -338,19 +430,36 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         captureLocalMicrophone = captureLocalMic
         val timestamp = System.currentTimeMillis()
         val startedElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
-        val dir = File(pluginStorage, "recordings/session-$timestamp").apply {
+        val sessionSuffix = UUID.randomUUID().toString().replace("-", "").take(8)
+        val dir = File(pluginStorage, "recordings/session-$timestamp-$sessionSuffix").apply {
             if (!exists() && !mkdirs()) error("Could not create the recording directory.")
         }
+        requireChildPath(dir, pluginStorage)
         recordingDirectory = dir
+        // Each source family is bounded by the existing 3 GiB per-file ceiling.
+        // Separate budgets avoid silent/mixed fallback streams starving preferred WebRTC.
+        val webRtcBudget = RecordingBudget(MAX_RECORDING_BYTES)
+        val fallbackBudget = RecordingBudget(MAX_RECORDING_BYTES)
+        val microphoneBudget = RecordingBudget(MAX_RECORDING_BYTES)
+        val webRtcPendingBudget = RecordingBudget(MAX_PENDING_AUDIO_BYTES_PER_FAMILY)
+        val fallbackPendingBudget = RecordingBudget(MAX_PENDING_AUDIO_BYTES_PER_FAMILY)
+        val microphonePendingBudget = RecordingBudget(MAX_PENDING_AUDIO_BYTES_PER_FAMILY)
+        webRtcRecordingBudget = webRtcBudget
+        fallbackRecordingBudget = fallbackBudget
+        microphoneRecordingBudget = microphoneBudget
+        webRtcQueueBudget = webRtcPendingBudget
+        fallbackQueueBudget = fallbackPendingBudget
+        microphoneQueueBudget = microphonePendingBudget
         trackInventory.clear()
+        trackIdentityLimitDrops.set(0L)
         additionalTrackSessions.clear()
         webRtcSessions.clear()
         webRtcSourceStats.clear()
         webRtcAudioSeen.set(false)
         primaryTrackIdentity.set(null)
-        session = AudioRecordingSession(dir, timestamp, "audio.wav", startedElapsedNanos)
+        session = AudioRecordingSession(dir, timestamp, "audio.wav", startedElapsedNanos, fallbackBudget, fallbackPendingBudget)
         microphoneSession = if (captureLocalMic && microphoneReadHooks > 0) {
-            AudioRecordingSession(dir, timestamp, "microphone.wav", startedElapsedNanos)
+            AudioRecordingSession(dir, timestamp, "microphone.wav", startedElapsedNanos, microphoneBudget, microphonePendingBudget)
         } else null
         microphoneSources.clear()
         mapOf(
@@ -383,9 +492,9 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         val channelCount = runCatching { track.channelCount }.getOrDefault(0)
         val encoding = runCatching { track.audioFormat }.getOrDefault(AudioFormat.ENCODING_INVALID)
         val audioSessionId = runCatching { track.audioSessionId }.getOrDefault(-1)
-        val observation = trackInventory.computeIfAbsent(identity) {
+        val observation = boundedTrack(trackInventory, identity) {
             AudioTrackObservation(identity, usage, contentType, sampleRate, channelCount, encoding, audioSessionId)
-        }
+        } ?: return null
         observation.writeCalls.incrementAndGet()
         val now = android.os.SystemClock.elapsedRealtimeNanos()
         observation.firstWriteNanos.compareAndSet(0, now)
@@ -419,13 +528,22 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         // AudioTrack array overloads use (buffer, offset, size[, mode]); ByteBuffer uses
         // (buffer, size, mode). Never mutate the source buffer's position/limit.
         val isByteBuffer = data is ByteBuffer
-        val offset = if (isByteBuffer) 0 else (args.getOrNull(1) as? Number)?.toInt() ?: 0
-        val size = (args.getOrNull(if (isByteBuffer) 1 else 2) as? Number)?.toInt() ?: run {
+        val offset = if (isByteBuffer) 0 else (args.getOrNull(1) as? Int) ?: run {
+            observation.rejectedWrites.incrementAndGet()
+            return null
+        }
+        val size = (args.getOrNull(if (isByteBuffer) 1 else 2) as? Int) ?: run {
             observation.rejectedWrites.incrementAndGet()
             return null
         }
         observation.requestedElements.addAndGet(size.toLong().coerceAtLeast(0))
-        if (offset < 0 || size <= 0) {
+        val outputBytesPerElement = when (data) {
+            is ByteArray, is ByteBuffer -> if (encoding == AudioFormat.ENCODING_PCM_8BIT) 2L else 1L
+            is ShortArray, is FloatArray -> 2L
+            else -> return null
+        }
+        if (offset < 0 || size <= 0 ||
+            !withinCaptureCallbackLimit(size.toLong() * outputBytesPerElement)) {
             observation.rejectedWrites.incrementAndGet()
             return null
         }
@@ -499,9 +617,11 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             primaryTrackIdentity.get() == pending.trackIdentity -> active
             else -> {
                 val directory = recordingDirectory ?: return
-                additionalTrackSessions.computeIfAbsent(pending.trackIdentity) {
-                    AudioRecordingSession(directory, active.startedAt, "audio-track-${pending.trackIdentity}.wav", active.startElapsedRealtimeNanos)
-                }
+                val budget = fallbackRecordingBudget ?: return
+                val queueBudget = fallbackQueueBudget ?: return
+                boundedTrack(additionalTrackSessions, pending.trackIdentity) {
+                    AudioRecordingSession(directory, active.startedAt, "audio-track-${pending.trackIdentity}.wav", active.startElapsedRealtimeNanos, budget, queueBudget)
+                } ?: return
             }
         }
         target.offer(pending.pcm16.copyOf(aligned), pending.spec, pending.trackIdentity)
@@ -528,10 +648,10 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             MediaRecorder.AudioSource.UNPROCESSED,
         )
         val identity = System.identityHashCode(record)
-        val sourceStats = microphoneSources.computeIfAbsent(identity) { longArrayOf(source.toLong(), 0L, 0L, 0L) }
-        sourceStats[1]++
+        val sourceStats = boundedTrack(microphoneSources, identity) { longArrayOf(source.toLong(), 0L, 0L, 0L) }
+        sourceStats?.let { it[1]++ }
         if (!allowedSource) {
-            sourceStats[3]++
+            sourceStats?.let { it[3]++ }
             return
         }
 
@@ -539,12 +659,27 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         val channels = runCatching { record.channelCount }.getOrDefault(0)
         val encoding = runCatching { record.audioFormat }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
         if (sampleRate !in 8_000..192_000 || channels !in 1..8) {
-            sourceStats[3]++
+            sourceStats?.let { it[3]++ }
             return
         }
         val spec = AudioSpec(sampleRate, channels)
         val data = args.firstOrNull() ?: return
-        val offset = (args.getOrNull(1) as? Number)?.toInt() ?: 0
+        val offset = if (data is ByteBuffer) 0 else (args.getOrNull(1) as? Int) ?: run {
+            sourceStats?.let { it[3]++ }
+            return
+        }
+        val outputBytesPerElement = when (data) {
+            is ByteArray, is ByteBuffer -> if (encoding == AudioFormat.ENCODING_PCM_8BIT) 2L else 1L
+            is ShortArray, is FloatArray -> 2L
+            else -> {
+                sourceStats?.let { it[3]++ }
+                return
+            }
+        }
+        if (!withinCaptureCallbackLimit(readElements.toLong() * outputBytesPerElement)) {
+            sourceStats?.let { it[3]++ }
+            return
+        }
         val pcm = runCatching {
             when (data) {
                 is ByteArray -> {
@@ -591,15 +726,19 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             }
         }.getOrNull()
         if (pcm == null || pcm.isEmpty()) {
-            sourceStats[3]++
+            sourceStats?.let { it[3]++ }
             return
         }
-        sourceStats[2] += pcm.size.toLong()
+        sourceStats?.let { it[2] += pcm.size.toLong() }
         active.offer(pcm, spec, identity)
     }
 
     fun finish(metadataText: String): Map<String, Any> = synchronized(lock) {
         val active = session ?: error("There is no active recording.")
+        // Bound size and nesting before JSONObject parses data crossing native IPC.
+        // A malformed metadata payload must not prevent the audio writer from stopping.
+        val metadataParse = parseRecordingMetadata(metadataText)
+        val parsedMetadata = metadataParse.first
         val context = resolveAppContext() ?: error("Discord application context is unavailable.")
         val microphone = microphoneSession
         val extraTracks = additionalTrackSessions.toMap()
@@ -690,14 +829,27 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             )
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(active.startedAt))
-            val mp4File = File(pluginStorage, "exports/Discord_Call_$stamp.mp4")
+            val exportSuffix = UUID.randomUUID().toString().replace("-", "").take(8)
+            val mp4ExportDir = File(pluginStorage, "exports").apply {
+                check(exists() || mkdirs()) { "Could not create export directory." }
+            }
+            requireChildPath(mp4ExportDir, pluginStorage)
+            val mp4File = File(mp4ExportDir, "Discord_Call_${stamp}_$exportSuffix.mp4")
+            requireChildPath(mp4File, mp4ExportDir)
+            audioFilesForVideo.forEach { input -> requireChildPath(input.file, pluginStorage) }
             val videoResult = runCatching {
                 check(selectedRemoteBytes > 0L && selectedRemoteFiles.any { it.exists() && it.length() > 44 }) {
                     "Nenhum áudio remoto da call foi capturado; não vou gerar vídeo com aparência de gravação completa usando somente o microfone local."
                 }
-                CallMp4Renderer.render(mp4File, audioFilesForVideo, runCatching { JSONObject(metadataText) }.getOrElse { JSONObject() })
+                val rendered = CallMp4Renderer.render(mp4File, audioFilesForVideo, JSONObject(parsedMetadata.toString()))
+                if (mp4File.length() !in 1_025L..MAX_RECORDING_BYTES) {
+                    runCatching { mp4File.delete() }
+                    error("O MP4 excedeu o limite local de exportação de 3 GB ou está incompleto.")
+                }
+                rendered
             }
-            val metadataForExport = runCatching { JSONObject(metadataText) }.getOrElse { JSONObject() }.apply {
+            val metadataForExport = JSONObject(parsedMetadata.toString()).apply {
+                metadataParse.second?.let { put("metadataWarning", it) }
                 put("selectedRemoteCaptureSource", if (preferWebRtc) "webrtc-decoded-audio-sink" else "audiotrack-write-fallback")
                 put("webRtcCapturedBytes", webRtcBytes)
                 put("audioTimeline", "Cada bloco PCM recebe timestamp monotônico; intervalos descartados são preservados como silêncio, não comprimidos.")
@@ -724,7 +876,9 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
                 audioTracksForPlayer = playerTracks,
             )
             val videoPublish = if (videoResult.isSuccess) runCatching { publishToDownloads(context, mp4File, mp4File.name, "video/mp4") }.getOrNull() else null
-            if (videoPublish?.second != null) runCatching { mp4File.delete() }
+            // Remove the plugin-private staging MP4 after any successful publication,
+            // including MediaStore's (content Uri, null) result on Android Q+.
+            if (videoPublish?.first != null) runCatching { mp4File.delete() }
             result + mapOf(
                 "remoteTrackCount" to selectedRemoteMetadata.size,
                 "remoteCapturedBytes" to selectedRemoteBytes,
@@ -761,6 +915,12 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             webRtcAudioSeen.set(false)
             primaryTrackIdentity.set(null)
             recordingDirectory = null
+            webRtcRecordingBudget = null
+            fallbackRecordingBudget = null
+            microphoneRecordingBudget = null
+            webRtcQueueBudget = null
+            fallbackQueueBudget = null
+            microphoneQueueBudget = null
         }
     }
 
@@ -777,6 +937,12 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         webRtcAudioSeen.set(false)
         primaryTrackIdentity.set(null)
         recordingDirectory = null
+        webRtcRecordingBudget = null
+        fallbackRecordingBudget = null
+        microphoneRecordingBudget = null
+        webRtcQueueBudget = null
+        fallbackQueueBudget = null
+        microphoneQueueBudget = null
         active?.abort()
         microphone?.abort()
         extras.forEach { it.abort() }
@@ -813,6 +979,9 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         "primaryTrackSignal" to mapOf("peakSample" to (session?.peakSample ?: 0), "rms" to (session?.rms ?: 0.0), "audible" to (session?.hasAudibleSignal == true)),
         "additionalTrackCapturedBytes" to additionalTrackSessions.mapValues { it.value.capturedBytes },
         "microphoneCapturedBytes" to (microphoneSession?.capturedBytes ?: 0L),
+        "sessionReservedBytes" to ((webRtcRecordingBudget?.usedBytes() ?: 0L) +
+            (fallbackRecordingBudget?.usedBytes() ?: 0L) +
+            (microphoneRecordingBudget?.usedBytes() ?: 0L)),
         "microphoneSignal" to mapOf("peakSample" to (microphoneSession?.peakSample ?: 0), "rms" to (microphoneSession?.rms ?: 0.0), "audible" to (microphoneSession?.hasAudibleSignal == true)),
         "localSpeaking" to false,
         "localVadLastFrameNanos" to 0L,
@@ -820,6 +989,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         "droppedChunks" to (session?.droppedChunks ?: 0L),
         "microphoneDroppedChunks" to (microphoneSession?.droppedChunks ?: 0L),
         "trackInventory" to trackInventory.values.map { it.snapshot() }.sortedByDescending { (it["writeCalls"] as? Long) ?: 0L },
+        "trackIdentityLimitDrops" to trackIdentityLimitDrops.get(),
         "voiceCommunicationTrackCount" to trackInventory.values.count { it.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION },
         "unknownUsageTrackCount" to trackInventory.values.count { it.usage == AudioAttributes.USAGE_UNKNOWN },
         "hasApplicationContext" to (appContext != null),
@@ -863,6 +1033,8 @@ private class AudioRecordingSession(
     val startedAt: Long,
     audioFileName: String = "audio.wav",
     val startElapsedRealtimeNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+    private val sessionBudget: RecordingBudget,
+    private val queueBudget: RecordingBudget,
 ) {
     private data class Chunk(val data: ByteArray?, val spec: AudioSpec?, val capturedAtNanos: Long = 0L)
     private val queue = ArrayBlockingQueue<Chunk>(256)
@@ -872,7 +1044,6 @@ private class AudioRecordingSession(
     private val signalSumSquares = AtomicLong(0)
     private val signalPeak = AtomicLong(0)
     private val dropped = AtomicLong(0)
-    private val queuedBytes = AtomicLong(0)
     @Volatile private var writerError: String? = null
     private val incompatible = AtomicLong(0)
     private val formatLock = Any()
@@ -902,6 +1073,10 @@ private class AudioRecordingSession(
         val frameBytes = spec.channels * 2
         val alignedSize = data.size - data.size % frameBytes
         if (alignedSize <= 0) return
+        if (!withinCaptureCallbackLimit(alignedSize.toLong())) {
+            dropped.incrementAndGet()
+            return
+        }
         val alignedData = if (alignedSize == data.size) data else data.copyOf(alignedSize)
         val capturedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
         synchronized(formatLock) {
@@ -919,16 +1094,26 @@ private class AudioRecordingSession(
                 return
             }
         }
-        firstChunkElapsedNanos.compareAndSet(0, capturedAtNanos)
-        val queuedAfterReservation = queuedBytes.addAndGet(alignedData.size.toLong())
-        if (bytesWritten.get() + queuedAfterReservation > MAX_RECORDING_BYTES) {
-            queuedBytes.addAndGet(-alignedData.size.toLong())
+        val byteCount = alignedData.size.toLong()
+        if (bytesWritten.get() + byteCount > MAX_RECORDING_BYTES || !sessionBudget.reserve(byteCount)) {
+            dropped.incrementAndGet()
+            return
+        }
+        if (!queueBudget.reserve(byteCount)) {
+            sessionBudget.release(byteCount)
             dropped.incrementAndGet()
             return
         }
         if (!queue.offer(Chunk(alignedData, spec, capturedAtNanos))) {
-            queuedBytes.addAndGet(-alignedData.size.toLong())
+            queueBudget.release(byteCount)
+            sessionBudget.release(byteCount)
             dropped.incrementAndGet()
+        } else {
+            // Anchor only to data actually accepted into the writer queue; a dropped
+            // first callback must not shift the exported track's starting offset.
+            firstChunkElapsedNanos.updateAndGet { previous ->
+                if (previous == 0L || capturedAtNanos < previous) capturedAtNanos else previous
+            }
         }
     }
 
@@ -942,6 +1127,7 @@ private class AudioRecordingSession(
             while (true) {
                 val chunk = queue.take()
                 val data = chunk.data ?: break
+                try {
                 val spec = chunk.spec ?: error("Audio chunk sem formato.")
                 val frameBytes = spec.channels * 2
                 val capturedAt = chunk.capturedAtNanos
@@ -984,7 +1170,9 @@ private class AudioRecordingSession(
                 }
                 val frames = data.size / frameBytes
                 expectedNextNanos = TimelineMath.nextExpected(expectedNextNanos, capturedAt, frames, spec.sampleRate)
-                queuedBytes.addAndGet(-data.size.toLong())
+                } finally {
+                    queueBudget.release(data.size.toLong())
+                }
             }
             val spec = audioSpec ?: AudioSpec(48_000, 2)
             writeWavHeader(file, bytesWritten.get(), spec)
@@ -994,6 +1182,14 @@ private class AudioRecordingSession(
             writerError = error.message ?: error.javaClass.simpleName
             active.set(false)
         } finally {
+            // Release queue reservations for chunks not processed if the writer fails.
+            while (true) {
+                val pending = queue.poll() ?: break
+                pending.data?.let { data ->
+                    queueBudget.release(data.size.toLong())
+                    sessionBudget.release(data.size.toLong())
+                }
+            }
             runCatching { file?.close() }
         }
     }
@@ -1002,6 +1198,9 @@ private class AudioRecordingSession(
         if (byteCount <= 0L) return
         check(bytesWritten.get() + byteCount <= MAX_RECORDING_BYTES) {
             "A linha temporal excedeu o limite local de 3 GB ao preservar um intervalo sem áudio."
+        }
+        check(sessionBudget.reserve(byteCount)) {
+            "O limite de 3 GB da família de captura foi atingido ao preservar um intervalo sem áudio."
         }
         val rawBlockSize = 16 * 1024
         val alignedBlockSize = rawBlockSize - rawBlockSize % frameBytes
@@ -1041,10 +1240,19 @@ private class AudioRecordingSession(
         finishAudioOnly()
         val spec = audioSpec ?: AudioSpec(48_000, 2)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(startedAt))
-        val zipName = "Discord_Call_$stamp.zip"
-        val exportDir = File(pluginStorage, "exports").apply { mkdirs() }
+        val zipName = "Discord_Call_${stamp}_${UUID.randomUUID().toString().replace("-", "").take(8)}.zip"
+        val exportDir = File(pluginStorage, "exports").apply { check(exists() || mkdirs()) { "Could not create export directory." } }
+        requireChildPath(exportDir, pluginStorage)
         val temporaryZip = File(exportDir, zipName)
-        val metadata = runCatching { JSONObject(metadataText) }.getOrElse { JSONObject() }
+        requireChildPath(temporaryZip, exportDir)
+        require(extraAudioFiles.size <= MAX_AUDIO_TRACK_IDENTITIES + 2) { "Too many export files." }
+        // The local microphone is an additional player track beside at most 32 remote sinks.
+        require((audioTracksForPlayer?.size ?: extraAudioTrackMetadata.size) <= MAX_AUDIO_TRACK_IDENTITIES + 1) { "Too many audio source tracks." }
+        // Final metadata may grow after native fields are appended. Re-validate and
+        // degrade to bounded minimal metadata rather than stranding a completed WAV.
+        val finalMetadataParse = parseRecordingMetadata(metadataText)
+        val metadata = finalMetadataParse.first
+        finalMetadataParse.second?.let { metadata.put("metadataWarning", it) }
         metadata.put("startedAt", startedAt)
         metadata.put("exportedAt", System.currentTimeMillis())
         metadata.put("audio", JSONObject().apply {
@@ -1087,7 +1295,16 @@ private class AudioRecordingSession(
             zip.putNextEntry(ZipEntry("audio.wav"))
             FileInputStream(wavFile).use { it.copyTo(zip) }
             zip.closeEntry()
+            val seenEntries = mutableSetOf("audio.wav", "session.json", "index.html", "README.txt")
             for (extra in extraAudioFiles) {
+                requireChildPath(extra, pluginStorage)
+                require(extra.isFile && extra.length() in 45..MAX_RECORDING_BYTES) {
+                    "Generated export file is missing, empty, or exceeds the per-file recording limit."
+                }
+                require(extra.name.matches(Regex("(?:[A-Za-z0-9_-]{1,96}\\.wav|Discord_Call_[0-9]{8}_[0-9]{6}_[A-Fa-f0-9]{8}\\.mp4)"))) {
+                    "Unsafe generated export entry name; export aborted."
+                }
+                require(seenEntries.add(extra.name)) { "Duplicate generated export entry name." }
                 zip.putNextEntry(ZipEntry(extra.name))
                 FileInputStream(extra).use { it.copyTo(zip) }
                 zip.closeEntry()
@@ -1114,7 +1331,9 @@ private class AudioRecordingSession(
         val outputFile = published.second ?: temporaryZip
 
         runCatching { directory.deleteRecursively() }
-        if (published.second != null) runCatching { temporaryZip.delete() }
+        // A successful MediaStore publication returns (content Uri, null) on
+        // Android Q+, so testing `second != null` leaves a private staging copy behind.
+        if (published.first != null) runCatching { temporaryZip.delete() }
 
         return mapOf(
             "saved" to true,
@@ -1131,9 +1350,17 @@ private class AudioRecordingSession(
     }
 
     fun abort() {
-        if (!active.getAndSet(false)) return
-        queue.clear()
-        queue.offer(Chunk(null, null))
+        active.set(false)
+        // Drain explicitly rather than clear(): each queued block owns reservations
+        // in both shared byte budgets and must release them even on an abort path.
+        while (true) {
+            val pending = queue.poll() ?: break
+            pending.data?.let { data ->
+                queueBudget.release(data.size.toLong())
+                sessionBudget.release(data.size.toLong())
+            }
+        }
+        if (writer.isAlive) queue.offer(Chunk(null, null))
         writer.join(2_000)
         runCatching { directory.deleteRecursively() }
     }
@@ -1211,10 +1438,7 @@ private fun publishToDownloads(
 }
 
 private fun buildPlayerHtml(metadata: JSONObject): String {
-    val safeJson = metadata.toString()
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
+    val safeJson = escapeJsonForHtmlScript(metadata.toString())
     return """<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -1225,32 +1449,47 @@ private fun buildPlayerHtml(metadata: JSONObject): String {
 </style></head><body>
 <div class="card"><div class="top"><span class="dot"></span><div><div class="title">Gravação da chamada</div><div class="muted">MP4 da call com áudio, participantes e indicadores sincronizados</div></div></div><video id="callVideo" class="video" controls playsinline preload="metadata" hidden></video><audio id="masterAudio" class="audio" controls preload="metadata"></audio><div id="audioTracks" hidden></div><div class="bar"><div id="progress" class="progress"></div></div><div class="meta muted"><span id="elapsed">00:00</span><span id="duration">--:--</span></div></div>
 <div class="card"><div class="title">Participantes e atividade de voz</div><p class="muted">O contorno verde indica quem estava falando no instante atual da reprodução.</p><div id="participants"></div></div>
+<script id="calltools-session-data" type="application/json">$safeJson</script>
 <script>
-const DATA=$safeJson;
+// JSON.parse preserves a hostile "__proto__" key as data; object-literal
+// interpolation would instead trigger JavaScript's special prototype setter.
+const DATA=JSON.parse(document.getElementById('calltools-session-data').textContent||'{}');
 const video=document.getElementById('callVideo');
 const master=document.getElementById('masterAudio');
 const audioRoot=document.getElementById('audioTracks');
 const safeVideoName=String(DATA.video?.fileName||'');
-const useVideo=DATA.video?.created===true&&/^Discord_Call_[0-9]{8}_[0-9]{6}\.mp4$/.test(safeVideoName);
+const useVideo=DATA.video?.created===true&&/^Discord_Call_[0-9]{8}_[0-9]{6}_[A-Fa-f0-9]{8}\.mp4$/.test(safeVideoName);
 if(useVideo){video.src=safeVideoName;video.hidden=false;master.hidden=true;}
-const trackDefs=(Array.isArray(DATA.audioTracks)?DATA.audioTracks:[]).filter(def=>def.file&&Number(def.capturedBytes||0)>0);
-if(DATA.microphone?.file&&Number(DATA.microphone?.capturedBytes||0)>0&&!trackDefs.some(def=>String(def.file)===String(DATA.microphone.file)))trackDefs.push({file:DATA.microphone.file,capturedBytes:DATA.microphone.capturedBytes,firstChunkOffsetMs:DATA.microphone.firstChunkOffsetMs,kind:'microphone'});
+const isRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const safeAudioFile=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,96}\.wav$/.test(value);
+const safeOffset=value=>value===undefined||(typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=86400000);
+const trackDefs=(Array.isArray(DATA.audioTracks)&&DATA.audioTracks.length<=512?DATA.audioTracks:[]).filter(def=>isRecord(def)&&safeAudioFile(def.file)&&typeof def.capturedBytes==='number'&&Number.isSafeInteger(def.capturedBytes)&&def.capturedBytes>0&&safeOffset(def.firstChunkOffsetMs));
+const microphone=DATA.microphone;
+if(isRecord(microphone)&&safeAudioFile(microphone.file)&&typeof microphone.capturedBytes==='number'&&Number.isSafeInteger(microphone.capturedBytes)&&microphone.capturedBytes>0&&safeOffset(microphone.firstChunkOffsetMs)&&!trackDefs.some(def=>def.file===microphone.file)&&trackDefs.length<512)trackDefs.push({file:microphone.file,capturedBytes:microphone.capturedBytes,firstChunkOffsetMs:microphone.firstChunkOffsetMs,kind:'microphone'});
 const audioTracks=[];
-if(!useVideo){for(const def of trackDefs){const player=document.createElement('audio');player.preload='auto';player.src=String(def.file);audioRoot.append(player);audioTracks.push({audio:player,offset:Number(def.firstChunkOffsetMs||0)/1000,file:String(def.file)});}if(audioTracks.length){master.src=audioTracks[0].file;audioTracks[0].audio=master;}else{const empty=document.createElement('p');empty.className='muted';empty.textContent='Nenhuma faixa com áudio foi capturada.';audioRoot.append(empty);}}
-const events=Array.isArray(DATA.speakingIntervals)?DATA.speakingIntervals:[];
-const participants=Array.isArray(DATA.participants)?DATA.participants:[];
+if(!useVideo){for(const def of trackDefs){const player=document.createElement('audio');player.preload='auto';player.src=def.file;audioRoot.append(player);audioTracks.push({audio:player,offset:(def.firstChunkOffsetMs??0)/1000,file:def.file});}if(audioTracks.length){master.src=audioTracks[0].file;audioTracks[0].audio=master;}else{const empty=document.createElement('p');empty.className='muted';empty.textContent='Nenhuma faixa com áudio foi capturada.';audioRoot.append(empty);}}
+const events=Array.isArray(DATA.speakingIntervals)&&DATA.speakingIntervals.length<=100000?DATA.speakingIntervals:[];
+const participantsRaw=Array.isArray(DATA.participants)&&DATA.participants.length<=10000?DATA.participants:[];
+const participants=[];const participantIds=new Set();let totalPresenceIntervals=0;
+for(const person of participantsRaw){if(!isRecord(person)||typeof person.userId!=='string'||!/^[1-9][0-9]{16,19}$/.test(person.userId)||participantIds.has(person.userId))continue;const username=typeof person.username==='string'&&person.username.length<=256?person.username:person.userId;const display=typeof person.displayName==='string'&&person.displayName.length<=256?person.displayName:username;let intervals=[];if(Array.isArray(person.presenceIntervals)&&person.presenceIntervals.length>0){if(person.presenceIntervals.length>1000||totalPresenceIntervals+person.presenceIntervals.length>100000)continue;let previousEnd=-1;let valid=true;for(const interval of person.presenceIntervals){if(!isRecord(interval)||typeof interval.startMs!=='number'||!Number.isFinite(interval.startMs)||interval.startMs<0||(interval.endMs!==null&&(typeof interval.endMs!=='number'||!Number.isFinite(interval.endMs)||interval.endMs<interval.startMs))||interval.startMs<previousEnd){valid=false;break;}intervals.push({startMs:interval.startMs,endMs:interval.endMs});previousEnd=interval.endMs===null?Infinity:interval.endMs;}if(!valid)continue;}else{const joined=person.joinedAtMs===undefined||person.joinedAtMs===null?0:person.joinedAtMs;const left=person.leftAtMs===undefined?null:person.leftAtMs;if(typeof joined!=='number'||!Number.isFinite(joined)||joined<0||(left!==null&&(typeof left!=='number'||!Number.isFinite(left)||left<joined)))continue;intervals=[{startMs:joined,endMs:left}];}participantIds.add(person.userId);totalPresenceIntervals+=intervals.length;participants.push({userId:person.userId,username,displayName:display,presenceIntervals:intervals});}
+const eventIndex=new Map();
+for(const event of events){if(!event||typeof event.userId!=='string'||!/^[1-9][0-9]{16,19}$/.test(event.userId)||typeof event.startMs!=='number'||!Number.isFinite(event.startMs)||typeof event.endMs!=='number'||!Number.isFinite(event.endMs)||event.startMs<0||event.endMs<event.startMs)continue;const list=eventIndex.get(event.userId)||[];if(list.length<100000){list.push([event.startMs,event.endMs]);eventIndex.set(event.userId,list);}}
+for(const list of eventIndex.values())list.sort((a,b)=>a[0]-b[0]);
+const isSpeaking=(id,timelineMs)=>{const list=eventIndex.get(id);if(!list)return false;let lo=0,hi=list.length;while(lo<hi){const mid=(lo+hi)>>>1;if(list[mid][0]<=timelineMs)lo=mid+1;else hi=mid;}return lo>0&&timelineMs<=list[lo-1][1];};
 const root=document.getElementById('participants');
 const rows=new Map();
-const fmt=s=>{s=Math.max(0,Math.floor(s||0));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+const fmt=s=>{s=Math.max(0,Math.floor(Number.isFinite(Number(s))?Number(s):0));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+const hiddenFormat=/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
+const displayName=value=>String(value||'Participante').slice(0,256).replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').slice(0,80);
 const initials=value=>String(value||'?').trim().split(/\s+/).slice(0,2).map(x=>Array.from(x)[0]||'').join('').toUpperCase()||'?';
 const colorFor=id=>{let n=0;for(const c of String(id||''))n=(n*31+c.charCodeAt(0))>>>0;return 'hsl('+(n%360)+' 48% 38%)'};
-for(const p of participants){const row=document.createElement('div');row.className='participant';const avatar=document.createElement('div');avatar.className='avatar pseudo';avatar.style.background=colorFor(p.userId);avatar.textContent=initials(p.displayName||p.username||p.userId);const name=document.createElement('div');name.className='name';name.textContent=String(p.displayName||p.username||p.userId||'Participante').slice(0,80);const state=document.createElement('span');state.className='state';state.textContent='Em silêncio';row.append(avatar,name,state);root.append(row);rows.set(String(p.userId),{row,state,participant:p});}
+for(const p of participants){const row=document.createElement('div');row.className='participant';const avatar=document.createElement('div');avatar.className='avatar pseudo';avatar.style.background=colorFor(p.userId);avatar.textContent=initials(displayName(p.displayName||p.username||p.userId));const name=document.createElement('div');name.className='name';const rawName=p.displayName||p.username||p.userId;const suspicious=hiddenFormat.test(rawName);name.textContent=displayName(rawName)+(suspicious?' ⚠':'');if(suspicious)name.title='O nome contém caracteres invisíveis/de formatação; a identidade é o ID do Discord.';const state=document.createElement('span');state.className='state';state.textContent='Em silêncio';row.append(avatar,name,state);root.append(row);rows.set(p.userId,{row,state,participant:p});}
 if(!participants.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='Nenhum evento de fala foi recebido nesta versão do Discord.';root.append(empty);}
 function currentTimeline(){if(useVideo)return video.currentTime||0;const masterItem=audioTracks.find(item=>item.audio===master)||audioTracks[0];return masterItem?masterItem.audio.currentTime+masterItem.offset:0;}
-function syncTracks(){if(useVideo||!master||!audioTracks.length)return;const masterItem=audioTracks.find(item=>item.audio===master)||audioTracks[0];if(!masterItem)return;const timeline=currentTimeline();for(const item of audioTracks){const target=item.audio;if(target===master)continue;const desired=timeline-item.offset;if(desired<0){target.pause();continue;}if(target.readyState>=1&&Math.abs(target.currentTime-desired)>0.075)target.currentTime=Math.max(0,desired);if(!master.paused&&target.paused)target.play().catch(()=>{});else if(master.paused&&!target.paused)target.pause();}}
-function update(){const timeline=currentTimeline();const player=useVideo?video:master;for(const [id,ui] of rows){const presence=Array.isArray(ui.participant.presenceIntervals)&&ui.participant.presenceIntervals.length?ui.participant.presenceIntervals:[{startMs:ui.participant.joinedAtMs??0,endMs:ui.participant.leftAtMs??null}];const interval=presence.find(item=>timeline>=Number(item.startMs||0)/1000&&(item.endMs==null||timeline<=Number(item.endMs)/1000));const present=!!interval;const lastEnd=presence.reduce((latest,item)=>item.endMs==null?Infinity:Math.max(latest,Number(item.endMs)/1000),0);ui.row.style.display=present?'flex':'none';const active=present&&events.some(e=>String(e.userId)===id&&timeline>=Number(e.startMs||0)/1000&&timeline<=Number(e.endMs||0)/1000);ui.row.classList.toggle('speaking',active);ui.state.textContent=active?'Falando':(!present&&timeline>lastEnd?'Saiu':'Em silêncio');}document.getElementById('elapsed').textContent=fmt(timeline);document.getElementById('duration').textContent=fmt(player.duration);document.getElementById('progress').style.width=(player.duration?Math.min(100,player.currentTime/player.duration*100):0)+'%';}
+function syncTracks(){if(useVideo||!master||!audioTracks.length)return;const masterItem=audioTracks.find(item=>item.audio===master)||audioTracks[0];if(!masterItem)return;const timeline=currentTimeline();for(const item of audioTracks){const target=item.audio;if(target===master)continue;const desired=timeline-item.offset;if(desired<0){target.pause();continue;}if(target.readyState>=1&&Math.abs(target.currentTime-desired)>0.075)target.currentTime=Math.max(0,desired);if(!master.paused&&target.paused)target.play().catch(()=>{ /* Playback remains user-controlled if browser autoplay is denied. */ });else if(master.paused&&!target.paused)target.pause();}}
+function update(){const timeline=currentTimeline();const timelineMs=timeline*1000;const player=useVideo?video:master;for(const [id,ui] of rows){const presence=ui.participant.presenceIntervals;let lo=0,hi=presence.length;while(lo<hi){const mid=(lo+hi)>>>1;if(presence[mid].startMs<=timelineMs)lo=mid+1;else hi=mid;}const interval=lo>0?presence[lo-1]:null;const present=!!interval&&(interval.endMs===null||timelineMs<=interval.endMs);const last=presence[presence.length-1];const lastEnd=last?(last.endMs===null?Infinity:last.endMs/1000):0;ui.row.style.display=present?'flex':'none';const active=present&&isSpeaking(id,timelineMs);ui.row.classList.toggle('speaking',active);ui.state.textContent=active?'Falando':(!present&&timeline>lastEnd?'Saiu':'Em silêncio');}document.getElementById('elapsed').textContent=fmt(timeline);document.getElementById('duration').textContent=fmt(player.duration);document.getElementById('progress').style.width=(player.duration?Math.min(100,player.currentTime/player.duration*100):0)+'%';}
 const playback=useVideo?video:master;
-playback.addEventListener('play',()=>{if(useVideo)return;syncTracks();for(const item of audioTracks){if(item.audio!==master&&item.audio.readyState>=1){const desired=currentTimeline()-item.offset;if(desired>=0){item.audio.currentTime=desired;item.audio.play().catch(()=>{});}}}});
+playback.addEventListener('play',()=>{if(useVideo)return;syncTracks();for(const item of audioTracks){if(item.audio!==master&&item.audio.readyState>=1){const desired=currentTimeline()-item.offset;if(desired>=0){item.audio.currentTime=desired;item.audio.play().catch(()=>{ /* Playback remains user-controlled if browser autoplay is denied. */ });}}}});
 playback.addEventListener('pause',()=>{for(const item of audioTracks)if(item.audio!==master)item.audio.pause();});
 playback.addEventListener('seeking',syncTracks);
 playback.addEventListener('timeupdate',()=>{syncTracks();update();});

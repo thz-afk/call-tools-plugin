@@ -1,6 +1,10 @@
 package dev.valenced.calltools.tests
 
 import dev.valenced.calltools.TimelineMath
+import dev.valenced.calltools.RecordingBudget
+import dev.valenced.calltools.escapeJsonForHtmlScript
+import dev.valenced.calltools.withinCaptureCallbackLimit
+import dev.valenced.calltools.requireChildPath
 
 private var failures = 0
 
@@ -49,6 +53,50 @@ fun main() {
     check("offset basic", TimelineMath.offsetMs(start + 250_000_000L, start) == 250L)
     check("offset before start clamps", TimelineMath.offsetMs(start - 1L, start) == 0L)
     check("offset zero capture", TimelineMath.offsetMs(0L, start) == 0L)
+
+    // A per-source-family quota is shared by all tracks and safe under concurrent reservations.
+    val budget = RecordingBudget(100L)
+    check("budget reserves within quota", budget.reserve(60L) && budget.usedBytes() == 60L)
+    check("budget rejects over-quota reservation", !budget.reserve(41L) && budget.usedBytes() == 60L)
+    budget.release(20L)
+    check("budget releases failed queue reservation", budget.usedBytes() == 40L)
+    check("budget accepts after release", budget.reserve(60L) && budget.usedBytes() == 100L)
+    check("budget remains capped", !budget.reserve(1L) && budget.usedBytes() == 100L)
+    budget.release(1000L)
+    check("budget does not underflow", budget.usedBytes() == 0L)
+
+    val concurrentBudget = RecordingBudget(10L)
+    val concurrentSuccesses = java.util.concurrent.atomic.AtomicInteger(0)
+    val workers = List(100) {
+        Thread {
+            if (concurrentBudget.reserve(1L)) concurrentSuccesses.incrementAndGet()
+        }.apply { start() }
+    }
+    workers.forEach { it.join() }
+    check("budget reservations remain atomic under concurrency", concurrentSuccesses.get() == 10 && concurrentBudget.usedBytes() == 10L)
+    check("capture callback limit accepts bounded PCM", withinCaptureCallbackLimit(256L * 1024L))
+    check("capture callback limit rejects empty, oversized and overflow values", !withinCaptureCallbackLimit(0L) && !withinCaptureCallbackLimit(256L * 1024L + 1L) && !withinCaptureCallbackLimit(Long.MAX_VALUE))
+
+    val tempRoot = java.nio.file.Files.createTempDirectory("calltools-path-test").toFile()
+    val inside = java.io.File(tempRoot, "recordings/session-1/audio.wav")
+    val outside = java.io.File(tempRoot.parentFile, "${tempRoot.name}-sibling/audio.wav")
+    check("canonical path guard accepts app-owned descendants", runCatching { requireChildPath(inside, tempRoot) }.isSuccess)
+    check("canonical path guard rejects traversal and prefix siblings", runCatching { requireChildPath(java.io.File(tempRoot, "../${outside.parentFile.name}/audio.wav"), tempRoot) }.isFailure && runCatching { requireChildPath(outside, tempRoot) }.isFailure)
+    outside.parentFile.mkdirs()
+    val symlink = java.io.File(tempRoot, "link-out")
+    val symlinkCheck = runCatching {
+        java.nio.file.Files.createSymbolicLink(symlink.toPath(), outside.parentFile.toPath())
+        runCatching { requireChildPath(java.io.File(symlink, "audio.wav"), tempRoot) }.isFailure
+    }.getOrDefault(true)
+    check("canonical path guard rejects symlink escapes when symlinks are supported", symlinkCheck)
+    tempRoot.deleteRecursively()
+    outside.parentFile.deleteRecursively()
+
+    // JSON embedded in a script raw-text element must not terminate that element.
+    val hostileJson = "{\"name\":\"</script><script>alert(1)</script>&\"}\u2028\u2029"
+    val escapedJson = escapeJsonForHtmlScript(hostileJson)
+    check("HTML JSON escapes script terminators", !escapedJson.contains("</script>") && !escapedJson.contains('<') && !escapedJson.contains('>'))
+    check("HTML JSON preserves JSON unicode escapes", escapedJson.contains("\\u003c/script\\u003e") && escapedJson.contains("\\u0026"))
 
     if (failures > 0) {
         println("$failures failures")

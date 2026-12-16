@@ -5,11 +5,14 @@ import { useEffect, useState } from 'react'
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native'
 import { copyText, getGuildCategories, getGuildName, toast } from './discord'
 import { buildDiagnosticsText } from './pure/format'
+import { isDiscordSnowflake, safeDisplayText } from './pure/validation'
 import {
 	addDiagnosticError,
-	DefaultSettings,
 	getDiagnosticsSnapshot,
+	normalizeSettings,
 	PLUGIN_ID,
+	parseNativeStatus,
+	parseSettingsPatch,
 	subscribeDiagnostics,
 	updateDiagnostics,
 } from './shared'
@@ -35,7 +38,7 @@ const DURATIONS = [4, 8, 12, 15]
 export default function SettingsComponent({
 	api: { jsonStorage, plugin },
 }: Props) {
-	const stored = { ...DefaultSettings, ...(jsonStorage.use() ?? {}) }
+	const stored = normalizeSettings(jsonStorage.use())
 	const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot>(() =>
 		getDiagnosticsSnapshot(),
 	)
@@ -51,10 +54,11 @@ export default function SettingsComponent({
 	const pingNative = async () => {
 		setRefreshing(true)
 		try {
-			const status = await callNativeMethod(
+			const statusRaw: unknown = await callNativeMethod(
 				`${PLUGIN_ID}.recording.status`,
 				[],
 			)
+			const status = parseNativeStatus(statusRaw)
 			const captureHook = [
 				`webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} (${status.webRtcCapturedBytes ?? 0}B)`,
 				`AudioTrack hooks=${status.hookedMethods ?? 0} writes=${status.audioTrackWriteCalls ?? 0} accepted=${status.audioTrackAcceptedWrites ?? 0} rejected=${status.audioTrackRejectedWrites ?? 0}`,
@@ -98,12 +102,18 @@ export default function SettingsComponent({
 		}
 	}
 
-	const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
-		jsonStorage.set({ [key]: value } as Partial<Settings>)
+	const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
+		const validated = parseSettingsPatch({ [key]: value })
+		if (!Object.keys(validated).length) {
+			toast('Valor inválido; a configuração não foi salva.', 'critical')
+			return Promise.resolve()
+		}
+		return jsonStorage.set(validated)
+	}
 
 	const loadCategories = async () => {
 		const guildId = guildIdInput.trim()
-		if (!/^\d{5,25}$/.test(guildId)) {
+		if (!isDiscordSnowflake(guildId)) {
 			toast('Informe um ID de servidor válido.', 'critical')
 			return
 		}
@@ -216,7 +226,7 @@ export default function SettingsComponent({
 							label="Servidor monitorado"
 							subLabel={
 								stored.ticketGuildId
-									? `${guildName ?? 'Servidor'} (${stored.ticketGuildId})`
+									? `${safeDisplayText(guildName ?? 'Servidor', 80)} (${stored.ticketGuildId})`
 									: 'Nenhum servidor configurado'
 							}
 						/>
@@ -224,7 +234,7 @@ export default function SettingsComponent({
 							label="Categoria de tickets"
 							subLabel={
 								stored.ticketCategoryId
-									? `${stored.ticketCategoryName || 'Categoria'} (${stored.ticketCategoryId})`
+									? `${safeDisplayText(stored.ticketCategoryName || 'Categoria', 80)} (${stored.ticketCategoryId})`
 									: 'Nenhuma categoria salva — segure uma categoria na lista ou escolha abaixo'
 							}
 						/>
