@@ -34,10 +34,23 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android platform and build-tools
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      # Manual SDK install: setup-android does not run reliably on windows.
+      - name: Install Android SDK platform and build-tools
+        shell: pwsh
+        run: |
+          $sdk = "$env:RUNNER_TEMP\android-sdk"
+          $zip = "$env:RUNNER_TEMP\cmdline-tools.zip"
+          curl.exe -L --fail -o $zip "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
+          if ($LASTEXITCODE -ne 0) { throw "cmdline-tools download failed" }
+          $extract = "$env:RUNNER_TEMP\cmdline-tools-extract"
+          Expand-Archive $zip -DestinationPath $extract -Force
+          New-Item -ItemType Directory -Force "$sdk\cmdline-tools\latest" | Out-Null
+          Copy-Item "$extract\cmdline-tools\*" "$sdk\cmdline-tools\latest" -Recurse -Force
+          "ANDROID_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+          $env:ANDROID_SDK_ROOT = $sdk
+          (1..200 | ForEach-Object { 'y' }) | & "$sdk\cmdline-tools\latest\bin\sdkmanager.bat" --sdk_root=$sdk --licenses
+          & "$sdk\cmdline-tools\latest\bin\sdkmanager.bat" --sdk_root=$sdk "platforms;android-36" "build-tools;36.0.0"
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager install failed" }
 
       - name: Install Kotlin compiler
         shell: pwsh
