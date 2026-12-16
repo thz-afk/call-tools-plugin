@@ -741,8 +741,8 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 	return (
 		<View
 			style={{
-				marginTop: 14,
-				padding: 14,
+				marginTop: 10,
+				padding: 10,
 				borderRadius: 12,
 				backgroundColor: '#20242c',
 			}}
@@ -750,7 +750,7 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 			<Text
 				style={{
 					color: '#f2f3f5',
-					fontSize: 16,
+					fontSize: 15,
 					fontWeight: '700' as const,
 				}}
 			>
@@ -759,19 +759,19 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 			<Text
 				style={{
 					color: '#b5bac1',
-					fontSize: 12,
-					lineHeight: 18,
-					marginTop: 6,
+					fontSize: 11,
+					lineHeight: 15,
+					marginTop: 4,
 				}}
 			>
-				Inicie ou encerre a gravação sem sair desta janela. O estado
-				fica sincronizado com o botão REC dos controles de voz.
+				Inicie ou encerre a gravação sem sair daqui (sincronizado com o
+				REC da barra).
 			</Text>
 			<View
 				style={{
 					flexDirection: 'row',
 					alignItems: 'center',
-					marginTop: 10,
+					marginTop: 8,
 				}}
 			>
 				<Pressable
