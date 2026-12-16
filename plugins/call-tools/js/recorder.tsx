@@ -741,8 +741,8 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 	return (
 		<View
 			style={{
-				marginTop: 10,
-				padding: 10,
+				marginTop: 8,
+				padding: 8,
 				borderRadius: 12,
 				backgroundColor: '#20242c',
 			}}
@@ -760,12 +760,11 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 				style={{
 					color: '#b5bac1',
 					fontSize: 11,
-					lineHeight: 15,
-					marginTop: 4,
+					lineHeight: 14,
+					marginTop: 2,
 				}}
 			>
-				Inicie ou encerre a gravação sem sair daqui (sincronizado com o
-				REC da barra).
+				REC/STOP sem sair daqui (sincronizado com a barra).
 			</Text>
 			<View
 				style={{

@@ -447,7 +447,7 @@ export function MoveSheet({
 
 	return (
 		<Design.BottomSheet
-			startHeight={Math.round(windowHeight * 0.85)}
+			startHeight={Math.round(windowHeight * 0.92)}
 			handleDisabled
 			header={header}
 			footer={footer}
@@ -472,7 +472,8 @@ export function MoveSheet({
 						) : null}
 						<BottomSheetScrollView
 							style={{
-								maxHeight: Math.round(windowHeight * 0.5),
+								maxHeight: Math.round(windowHeight * 0.58),
+								flexShrink: 1,
 							}}
 							contentContainerStyle={{ paddingBottom: 8 }}
 							keyboardShouldPersistTaps="handled"
