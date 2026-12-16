@@ -1,5 +1,5 @@
-import { AlertActionCreators } from '@valenced/discord/actions'
-import { Design } from '@valenced/discord/design'
+import { ToastActionCreators } from '@valenced/discord/actions'
+import { Pressable, Text } from 'react-native'
 import {
 	canWithPermission,
 	getChannelRecord,
@@ -12,10 +12,9 @@ import {
 import { NotificationDedupe, truncateLabel } from './pure/timeline'
 import { addDiagnosticError, getSettings, markHook } from './shared'
 
-const ALERT_KEY_PREFIX = 'call-tools-ticket-'
+const TOAST_KEY_PREFIX = 'call-tools-ticket-'
 const dedupe = new NotificationDedupe(60_000)
 let installedAtMs = 0
-const dismissTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 interface TicketChannel {
 	id: string
@@ -62,9 +61,6 @@ function channelFromPayload(
 }
 
 function openTicket(channel: TicketChannel) {
-	try {
-		AlertActionCreators.dismissAlert(`${ALERT_KEY_PREFIX}${channel.id}`)
-	} catch {}
 	const record = getChannelRecord(channel.id)
 	if (canWithPermission(PERMISSION_VIEW_CHANNEL, record) === false) {
 		toast('Sem permissão para ver esse canal.', 'critical')
@@ -91,29 +87,26 @@ function notifyNewTicket(channel: TicketChannel) {
 		Math.max(4, Number(settings.ticketNotificationDurationSec ?? 8)),
 	)
 	const label = truncateLabel(channel.name, 40)
-	const key = `${ALERT_KEY_PREFIX}${channel.id}`
+	const key = `${TOAST_KEY_PREFIX}${channel.id}`
 	try {
-		AlertActionCreators.openAlert(
-			key,
-			<Design.AlertModal
-				title="Novo ticket aberto"
-				content={label}
-				actions={
-					<Design.AlertActionButton
-						variant="primary"
-						text="Abrir canal"
-						onPress={() => openTicket(channel)}
-					/>
-				}
-			/>,
-		)
-		const timer = setTimeout(() => {
-			dismissTimers.delete(key)
-			try {
-				AlertActionCreators.dismissAlert(key)
-			} catch {}
-		}, seconds * 1000)
-		dismissTimers.set(key, timer)
+		// Small top toast: non-modal, auto-dismisses, never blocks Discord use.
+		// The text is pressable when the toast surface forwards touches.
+		ToastActionCreators.open(key, {
+			text: (
+				<Pressable
+					accessibilityRole="button"
+					accessibilityLabel={`Abrir novo ticket ${channel.name}`}
+					onPress={() => openTicket(channel)}
+				>
+					<Text numberOfLines={1}>
+						🎫 Novo ticket: {label} · toque para abrir
+					</Text>
+				</Pressable>
+			),
+			icon: { alt: 'Ticket', src: '🎫', type: 'emoji' },
+			variant: 'success',
+			duration: seconds * 1000,
+		})
 	} catch (error) {
 		addDiagnosticError('Notificação de ticket', error)
 		toast(`Novo ticket aberto: ${label}`, 'success')
@@ -153,7 +146,5 @@ export function installTicketNotifications(): () => void {
 	markHook('CHANNEL_CREATE listener', 'installed')
 	return () => {
 		unsubscribe()
-		for (const timer of dismissTimers.values()) clearTimeout(timer)
-		dismissTimers.clear()
 	}
 }

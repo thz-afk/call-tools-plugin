@@ -1,4 +1,4 @@
-// Static source checks for Call Tools 0.2.14 (adapted from the source-update
+// Static source checks for Call Tools 0.2.15 (adapted from the source-update
 // package to this repository's plugins/call-tools layout).
 // Usage: node scripts/verify-calltools.mjs
 
@@ -12,7 +12,7 @@ const pluginDir = join(root, 'plugins/call-tools')
 const read = rel => readFileSync(join(pluginDir, rel), 'utf8')
 
 const manifest = JSON.parse(read('manifest.json'))
-assert.equal(manifest.version, '0.2.14', 'manifest version must be 0.2.14')
+assert.equal(manifest.version, '0.2.15', 'manifest version must be 0.2.15')
 assert.equal(manifest.dist?.script, 'index.js')
 assert.equal(manifest.dist?.android?.path, 'plugin.jar')
 assert.equal(
@@ -24,7 +24,7 @@ assert.ok(
 	'valenced.api dependency missing',
 )
 assert.ok(manifest.dependencies?.discord, 'discord dependency missing')
-console.log('PASS manifest 0.2.14 hybrid dist')
+console.log('PASS manifest 0.2.15 hybrid dist')
 
 const sources = {
 	index: read('js/index.tsx'),
@@ -130,6 +130,11 @@ const checks = [
 		/ticketCategoryId: category\.id/,
 	],
 	['Ticket CHANNEL_CREATE listener', sources.tickets, /CHANNEL_CREATE/],
+	[
+		'Ticket notification is a top toast',
+		sources.tickets,
+		/ToastActionCreators\.open/,
+	],
 	['WebRTC addSink observer', sources.observer, /addSink/],
 	['DEX onData discovery fallback', sources.observer, /onData\.classes\.v1/],
 	[
@@ -164,7 +169,7 @@ for (const forbidden of [
 }
 console.log('PASS inline move flow removed')
 
-const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.14.zip')
+const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.15.zip')
 if (existsSync(zipPath)) {
 	console.log(`PASS release zip present: ${zipPath}`)
 } else {
