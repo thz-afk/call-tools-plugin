@@ -37,7 +37,7 @@ export interface MoveSheetProps {
 }
 
 const styles = {
-	container: { paddingHorizontal: 16, paddingBottom: 16 },
+	container: { paddingHorizontal: 16, paddingBottom: 16, paddingRight: 52 },
 	title: {
 		color: '#f2f3f5',
 		fontSize: 17,
@@ -325,8 +325,35 @@ export function MoveSheet({
 		participants.find(p => p.id === userId)?.name ?? userId
 
 	return (
-		<Design.BottomSheet startExpanded>
+		<Design.BottomSheet startExpanded handleDisabled>
 			<View style={styles.container}>
+				<Pressable
+					accessibilityRole="button"
+					accessibilityLabel="Fechar"
+					onPress={close}
+					style={{
+						position: 'absolute',
+						right: 4,
+						top: 4,
+						width: 36,
+						height: 36,
+						borderRadius: 18,
+						alignItems: 'center',
+						justifyContent: 'center',
+						backgroundColor: '#2b2d31',
+						zIndex: 10,
+					}}
+				>
+					<Text
+						style={{
+							color: '#f2f3f5',
+							fontSize: 16,
+							fontWeight: '700' as const,
+						}}
+					>
+						✕
+					</Text>
+				</Pressable>
 				{screen === 'members' && (
 					<>
 						<Text style={styles.title}>Mover participantes</Text>
@@ -345,7 +372,15 @@ export function MoveSheet({
 						{loadError ? (
 							<Text style={styles.errorText}>{loadError}</Text>
 						) : null}
-						<View>
+						<ScrollView
+							style={{
+								maxHeight: Math.round(windowHeight * 0.5),
+							}}
+							contentContainerStyle={{ paddingBottom: 8 }}
+							nestedScrollEnabled={true}
+							keyboardShouldPersistTaps="handled"
+							showsVerticalScrollIndicator={true}
+						>
 							{participants.map(participant => (
 								<MemberRow
 									key={participant.id}
@@ -354,7 +389,7 @@ export function MoveSheet({
 									onToggle={() => toggle(participant.id)}
 								/>
 							))}
-						</View>
+						</ScrollView>
 						<SheetRecorderSection channelId={sourceChannelId} />
 						<View style={styles.buttons}>
 							<Pressable
@@ -402,7 +437,7 @@ export function MoveSheet({
 						) : null}
 						<ScrollView
 							style={{
-								maxHeight: Math.round(windowHeight * 0.56),
+								maxHeight: Math.round(windowHeight * 0.72),
 							}}
 							contentContainerStyle={{ paddingBottom: 8 }}
 							nestedScrollEnabled={true}
