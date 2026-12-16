@@ -8,22 +8,9 @@ import { callNativeMethod } from '@valenced/modules/native'
 import { after, instead } from '@valenced/patcher'
 import { lookupGeneratedIconComponent } from '@valenced/utils/discord'
 import { cloneElement, createElement } from 'react'
-import { Pressable, View } from 'react-native'
-import {
-	channelGuildId,
-	copyWarn,
-	getCurrentUserId,
-	isVoiceChannelType,
-} from './discord'
-import {
-	activateInlineMove,
-	chooseInlineDestination,
-	getInlineMoveState,
-	InlineMoveToolbar,
-	InlineParticipantRow,
-	insertMoveButton,
-	useInlineMove,
-} from './inline-move'
+import { Alert } from 'react-native'
+import { channelGuildId, copyWarn, isVoiceChannelType, toast } from './discord'
+import { insertMoveButton, openMovePicker } from './move-sheets'
 import { insertRecButton } from './recorder'
 import SettingsComponent from './settings'
 import {
@@ -119,7 +106,16 @@ interface ChannelSheetProps {
 
 type ChannelSheetComponent = FC<ChannelSheetProps>
 
-function patchChannelLongPress(onError: (error: unknown) => void): () => void {
+interface TicketCategorySelection {
+	id: string
+	name: string
+	guildId: string
+}
+
+function patchChannelLongPress(
+	onError: (error: unknown) => void,
+	onSelectCategory: (category: TicketCategorySelection) => void,
+): () => void {
 	const wrappers = new WeakMap<ChannelSheetComponent, ChannelSheetComponent>()
 	let unpatch: (() => void) | undefined
 
@@ -135,7 +131,54 @@ function patchChannelLongPress(onError: (error: unknown) => void): () => void {
 						typeof channel?.isGuildVocal === 'function'
 							? channel.isGuildVocal()
 							: isVoiceChannelType(channel?.type)
-					if (tree && isVocal) {
+					const isCategory =
+						channel?.type === 4 ||
+						(typeof channel?.isCategory === 'function' &&
+							channel.isCategory())
+					if (tree && isCategory) {
+						const sheet = findActionSheet(tree)
+						if (sheet) {
+							markHook('category long-press', 'found')
+							const group = (
+								<ActionSheetRow.Group
+									hasIcons
+									key="call-tools-ticket-category-group"
+								>
+									<ActionSheetRow
+										label="Usar categoria para tickets"
+										icon={
+											<ActionSheetRow.Icon
+												IconComponent={lookupGeneratedIconComponent(
+													'CopyIcon',
+												)}
+											/>
+										}
+										onPress={() => {
+											closeSheet(onClose)
+											onSelectCategory({
+												id: String(channel.id),
+												name: String(
+													channel.name ?? channel.id,
+												),
+												guildId:
+													channelGuildId(channel),
+											})
+										}}
+									/>
+								</ActionSheetRow.Group>
+							)
+							const sheetProps = sheet.props as {
+								children?: ReactNode
+							}
+							const children = [sheetProps.children]
+								.flat()
+								.filter(Boolean)
+							children.unshift(group)
+							;(
+								sheet as { props: { children: ReactNode } }
+							).props.children = children
+						}
+					} else if (tree && isVocal) {
 						const sheet = findActionSheet(tree)
 						if (sheet) {
 							const iconId = getAssetIdByName('ArrowLargeUpIcon')
@@ -155,7 +198,7 @@ function patchChannelLongPress(onError: (error: unknown) => void): () => void {
 										}
 										onPress={() => {
 											closeSheet(onClose)
-											activateInlineMove({
+											openMovePicker({
 												id: String(channel.id),
 												name: String(
 													channel.name ?? channel.id,
@@ -439,222 +482,6 @@ function patchVoiceControls(onError: (error: unknown) => void): () => void {
 }
 
 // ---------------------------------------------------------------------------
-// Inline move selection on Discord's own rows (no extra window)
-// ---------------------------------------------------------------------------
-
-function patchVoiceUserRow(onError: (error: unknown) => void): () => void {
-	let unpatch: (() => void) | undefined
-	const unsubscribe = getModuleWithImportedPath<Record<string, unknown>>(
-		// modules/guild_sidebar/native/VoiceUser.tsx (default: VoiceUserConnected)
-		'modules/guild_sidebar/native/VoiceUser.tsx',
-		module => {
-			markHook('VoiceUser row', 'found')
-			markComponent('VoiceUser')
-			try {
-				unpatch = instead(
-					module as Record<'default', (...args: any[]) => any>,
-					'default',
-					(args, Original) => {
-						const tree = Reflect.apply(Original, undefined, args)
-						try {
-							const [{ channel, user }] = args as [
-								{ channel: AnyRecord; user: AnyRecord },
-							]
-							const move = getInlineMoveState()
-							if (
-								!move.active ||
-								move.stage !== 'members' ||
-								!user?.id
-							)
-								return tree
-							if (String(channel?.id) !== move.sourceId)
-								return tree
-							if (String(user.id) === getCurrentUserId())
-								return tree
-							return (
-								<InlineParticipantRow userId={String(user.id)}>
-									{tree as ReactNode}
-								</InlineParticipantRow>
-							)
-						} catch (error) {
-							onError(error)
-							return tree
-						}
-					},
-				)
-			} catch (error) {
-				onError(error)
-			}
-		},
-	)
-	return () => {
-		unsubscribe?.()
-		unpatch?.()
-	}
-}
-
-function patchVoiceMemberRow(onError: (error: unknown) => void): () => void {
-	let unpatch: (() => void) | undefined
-	const unsubscribe = getModuleWithImportedPath<Record<string, unknown>>(
-		// modules/voice_calls/native/action_sheet/VoiceMemberUser.tsx (memo default)
-		'modules/voice_calls/native/action_sheet/VoiceMemberUser.tsx',
-		module => {
-			markHook('VoiceMemberUser row', 'found')
-			markComponent('VoiceMemberUser')
-			try {
-				unpatch = instead(
-					module as Record<'default', any>,
-					'default',
-					(args, Original) => {
-						const OriginalFn =
-							typeof Original === 'function'
-								? Original
-								: (Original as { type?: unknown })?.type
-						if (typeof OriginalFn !== 'function') return Original
-						const tree = Reflect.apply(
-							OriginalFn as (...a: unknown[]) => unknown,
-							undefined,
-							args,
-						)
-						try {
-							const [props] = args as [
-								{
-									user?: AnyRecord
-									voiceState?: AnyRecord
-									channel?: AnyRecord
-								},
-							]
-							const move = getInlineMoveState()
-							if (
-								!move.active ||
-								move.stage !== 'members' ||
-								!props?.user?.id
-							) {
-								return tree
-							}
-							const channelId = String(
-								props.channel?.id ??
-									props.voiceState?.channelId ??
-									'',
-							)
-							if (channelId !== move.sourceId) return tree
-							if (String(props.user.id) === getCurrentUserId())
-								return tree
-							return (
-								<InlineParticipantRow
-									userId={String(props.user.id)}
-								>
-									{tree as ReactNode}
-								</InlineParticipantRow>
-							)
-						} catch (error) {
-							onError(error)
-							return tree
-						}
-					},
-				)
-			} catch (error) {
-				onError(error)
-			}
-		},
-	)
-	return () => {
-		unsubscribe?.()
-		unpatch?.()
-	}
-}
-
-function InlineChannelWrapper({
-	channel,
-	children,
-}: {
-	channel: AnyRecord
-	children: ReactNode
-}) {
-	const move = useInlineMove()
-	const channelId = String(channel?.id ?? '')
-	const isSource = move.active && channelId === move.sourceId
-	const isDestinationStage =
-		move.active &&
-		(move.stage === 'destination' || move.stage === 'confirm') &&
-		isVoiceChannelType(channel?.type) &&
-		channelId !== move.sourceId
-	const isChosen = move.destination?.id === channelId
-	return (
-		<View style={{ position: 'relative' }}>
-			{children}
-			{isSource ? <InlineMoveToolbar /> : null}
-			{isDestinationStage ? (
-				<Pressable
-					accessibilityRole="button"
-					accessibilityLabel={`Mover para ${String(channel?.name ?? '')}`}
-					onPress={() =>
-						chooseInlineDestination({
-							id: channelId,
-							name: String(channel?.name ?? channelId),
-						})
-					}
-					style={{
-						position: 'absolute',
-						left: 0,
-						right: 0,
-						top: 0,
-						bottom: 0,
-						borderWidth: isChosen ? 2 : 0,
-						borderColor: '#57f287',
-						borderRadius: 8,
-					}}
-				/>
-			) : null}
-		</View>
-	)
-}
-
-function patchChannelItemRow(onError: (error: unknown) => void): () => void {
-	let unpatch: (() => void) | undefined
-	const unsubscribe = getModuleWithImportedPath<Record<string, unknown>>(
-		// modules/main_tabs_v2/native/shared_components/guild_channels/ChannelItem.tsx
-		'modules/main_tabs_v2/native/shared_components/guild_channels/ChannelItem.tsx',
-		module => {
-			markHook('renderChannelItem', 'found')
-			markComponent('renderChannelItem')
-			try {
-				unpatch = instead(
-					module as Record<
-						'renderChannelItem',
-						(...args: any[]) => any
-					>,
-					'renderChannelItem',
-					(args, Original) => {
-						const tree = Reflect.apply(Original, undefined, args)
-						try {
-							const [{ channel }] = args as [
-								{ channel: AnyRecord },
-							]
-							if (!channel?.id) return tree
-							return (
-								<InlineChannelWrapper channel={channel}>
-									{tree as ReactNode}
-								</InlineChannelWrapper>
-							)
-						} catch (error) {
-							onError(error)
-							return tree
-						}
-					},
-				)
-			} catch (error) {
-				onError(error)
-			}
-		},
-	)
-	return () => {
-		unsubscribe?.()
-		unpatch?.()
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Plugin entry
 // ---------------------------------------------------------------------------
 
@@ -711,15 +538,56 @@ export default plugin<{ jsonStorage: Settings }>({
 		}
 		void pingNative()
 
+		const onSelectCategory = (category: TicketCategorySelection) => {
+			Alert.alert(
+				'Usar categoria para tickets?',
+				`Novos canais criados em “${category.name}” vão gerar uma notificação clicável.`,
+				[
+					{ text: 'Cancelar', style: 'cancel' },
+					{
+						text: 'Selecionar categoria',
+						onPress: () => {
+							void (async () => {
+								try {
+									await jsonStorage.set({
+										ticketGuildId: category.guildId,
+										ticketCategoryId: category.id,
+									})
+									setSettings({
+										ticketGuildId: category.guildId,
+										ticketCategoryId: category.id,
+									})
+									markHook(
+										'ticket category (long-press)',
+										'selected',
+									)
+									toast(
+										`Categoria ${category.name} será monitorada para tickets.`,
+										'success',
+									)
+								} catch (error) {
+									addDiagnosticError(
+										'Selecionar categoria de tickets',
+										error,
+									)
+									toast(
+										'Não foi possível salvar a categoria.',
+										'critical',
+									)
+								}
+							})()
+						},
+					},
+				],
+			)
+		}
+
 		cleanup(
 			unsubscribeStorage,
-			patchChannelLongPress(onError),
+			patchChannelLongPress(onError, onSelectCategory),
 			patchMessageLongPress(onError),
 			patchProfileOverflow(onError),
 			patchVoiceControls(onError),
-			patchVoiceUserRow(onError),
-			patchVoiceMemberRow(onError),
-			patchChannelItemRow(onError),
 			installTicketNotifications(),
 		)
 	},

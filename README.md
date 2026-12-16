@@ -1,4 +1,4 @@
-# Call Tools — plugin híbrido para Valenced (0.2.2)
+# Call Tools - plugin híbrido para Valenced (0.2.5)
 
 Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
 
@@ -9,12 +9,12 @@ Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
    Exporta ZIP com WAVs por faixa, `session.json`, player HTML e MP4
    H.264/AAC com participantes, presença e indicadores de fala para
    `Downloads/Valenced Calls`.
-2. **Mover participantes inline** — botão **Mover** na barra da call (ou
-   pressione e segure um canal de voz → **Mover participantes**) e selecione
-   tocando nas próprias linhas dos participantes na lista do Discord (sem
-   janela adicional). Depois toque na linha do canal de destino e confirme:
-   um PATCH por pessoa, em sequência, com verificação da origem, respeito a
-   rate limits e resultado individual (inclui cancelar o restante).
+2. **Mover participantes** — botão **Mover** na barra da call (ou pressione
+   e segure um canal de voz → **Mover participantes**) abre a janela clássica
+   do plugin: marque as pessoas, escolha o destino e confirme. Um PATCH por
+   pessoa, em sequência, com verificação da origem, respeito a rate limits e
+   resultado individual (inclui cancelar o restante). A mesma janela tem a
+   seção **Gravar esta call** (REC/STOP) como entrada garantida de gravação.
 3. **Copiar warn** — nos três pontinhos do perfil e no menu de
    pressionar-e-segurar da mensagem. Copia exatamente
    `s!warn <ID_DO_AUTOR>` (nunca o ID da mensagem).
@@ -53,14 +53,15 @@ Detalhes de engenharia e limites: `docs/AUDIT-0.2.2.md` e
 `docs/LIMITATIONS.md`. **A gravação em aparelho real ainda não foi
 validada** — ver a matriz pendente em `docs/TEST-REPORT.md`.
 
-## Mover participantes (inline)
+## Mover participantes
 
 1. Na call, toque **Mover** na barra de controles — ou pressione e segure
    um canal de voz → **Mover participantes**.
-2. Na própria lista de canais, toque nas linhas dos participantes para
-   marcar/desmarcar (check inline). Use **Cancelar seleção** ou
-   **Escolher destino** na barra que aparece sob o canal de origem.
-3. Toque na linha do canal de voz de destino e confirme **Mover um por um**.
+2. Na janela, marque as pessoas conectadas (**Cancelar seleção** limpa,
+   **Escolher destino** avança; dá para voltar à seleção).
+3. Toque no canal de destino e confirme **Mover um por um**. Durante a
+   movimentação dá para cancelar o restante. A mesma janela tem a seção
+   **Gravar esta call** com REC/STOP.
 
 Cada pessoa gera uma requisição separada, em sequência, com rechecagem da
 call de origem, espera em `429` (uma nova tentativa) e parada em `403`.
@@ -76,7 +77,10 @@ Três pontinhos do perfil ou menu de pressionar-e-segurar da mensagem →
 Em Configurações → Call Tools: ative, informe o ID do servidor, carregue
 as categorias, escolha a categoria, ajuste a duração (4–15 s). Canais
 criados depois da ativação nessa categoria geram alerta clicável com
-dedupe; canais antigos e de outras categorias são ignorados.
+dedupe; canais antigos e de outras categorias são ignorados. Atalho:
+**pressione e segure uma categoria** na lista de canais →
+**Usar categoria para tickets** → confirme; o servidor/categoria são
+salvos na hora.
 
 ## Configurações e diagnóstico
 
@@ -103,7 +107,7 @@ npm run lint
 npm run build:js             # bundle via @valenced/plugin-cli
 ./scripts/test-native.ps1    # testes JVM de timeline/gaps
 ./scripts/build-native.ps1   # kotlinc + d8 -> plugin.jar (DEX)
-node scripts/package.mjs     # ZIP 0.2.2 + index.json (sha256/size)
+node scripts/package.mjs     # ZIP 0.2.5 + index.json (sha256/size)
 ```
 
 O workflow `.github/workflows/build.yml` reproduz isso no GitHub Actions.

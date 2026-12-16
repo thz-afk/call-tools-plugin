@@ -630,6 +630,158 @@ export function RecButton({
 }
 
 // ---------------------------------------------------------------------------
+// Recorder section embedded in the classic move BottomSheet
+// ---------------------------------------------------------------------------
+
+/**
+ * REC/STOP block for the move window. Uses the same native session as the
+ * call-bar button, so both surfaces stay in sync. All hooks run
+ * unconditionally at the top level of this component.
+ */
+export function SheetRecorderSection({ channelId }: { channelId: string }) {
+	useRecorderUiTick()
+	const canProbe = useSpeakingHookAvailable()
+	const [nowMs, setNowMs] = useState(Date.now())
+	const state = recorderUi.state
+	const recording = state === 'recording' || state === 'stopping'
+	const busy = state === 'preparing' || state === 'stopping'
+	const result = recorderUi.result
+
+	useEffect(() => {
+		if (!recording) return
+		const timer = setInterval(() => setNowMs(Date.now()), 500)
+		return () => clearInterval(timer)
+	}, [recording])
+
+	const onPress = async () => {
+		if (busy) return
+		if (recording) {
+			await stopRecording()
+			return
+		}
+		const target = channelId || currentVoiceChannelId()
+		if (!target) {
+			toast('Entre em uma call de servidor para gravar.', 'critical')
+			return
+		}
+		// The sheet itself is the deliberate context; start without re-confirming.
+		await startRecording(target)
+	}
+
+	const statusText =
+		state === 'recording'
+			? `Gravando ${formatDuration(timelineMs())}`
+			: state === 'preparing'
+				? 'Preparando...'
+				: state === 'stopping'
+					? 'Finalizando...'
+					: state === 'saved'
+						? `Salva: ${result?.fileName ?? ''}`
+						: state === 'partial'
+							? 'Parcial: voz remota não confirmada (ver destino abaixo)'
+							: state === 'error'
+								? 'Erro — veja o diagnóstico'
+								: 'Gravação parada'
+
+	return (
+		<View
+			style={{
+				marginTop: 14,
+				padding: 14,
+				borderRadius: 12,
+				backgroundColor: '#20242c',
+			}}
+		>
+			<Text
+				style={{
+					color: '#f2f3f5',
+					fontSize: 16,
+					fontWeight: '700' as const,
+				}}
+			>
+				Gravar esta call
+			</Text>
+			<Text
+				style={{
+					color: '#b5bac1',
+					fontSize: 12,
+					lineHeight: 18,
+					marginTop: 6,
+				}}
+			>
+				Inicie ou encerre a gravação sem sair desta janela. O estado
+				fica sincronizado com o botão REC dos controles de voz.
+			</Text>
+			<View
+				style={{
+					flexDirection: 'row',
+					alignItems: 'center',
+					marginTop: 10,
+				}}
+			>
+				<Pressable
+					accessibilityRole="button"
+					accessibilityLabel={
+						recording ? 'Parar gravação' : 'Iniciar gravação'
+					}
+					disabled={busy}
+					onPress={() => void onPress()}
+					style={{
+						minWidth: 92,
+						minHeight: 40,
+						borderRadius: 10,
+						alignItems: 'center',
+						justifyContent: 'center',
+						paddingHorizontal: 12,
+						backgroundColor: recording ? '#b4232f' : '#da373c',
+						opacity: busy ? 0.6 : 1,
+					}}
+				>
+					<Text
+						style={{
+							color: '#ffffff',
+							fontSize: 12,
+							fontWeight: '800' as const,
+						}}
+					>
+						{recording ? '■ STOP' : '● REC'}
+					</Text>
+				</Pressable>
+				<Text
+					style={{ color: '#b5bac1', fontSize: 12, marginLeft: 10 }}
+				>
+					{statusText}
+					{recording ? ` · ${formatDuration(timelineMs())}` : ''}
+				</Text>
+			</View>
+			{state === 'saved' || state === 'partial' ? (
+				<Text style={{ color: '#b5bac1', fontSize: 11, marginTop: 8 }}>
+					{result?.hasVideo
+						? `MP4: ${result.videoFileName ?? ''}`
+						: result?.videoError
+							? `MP4 não gerado: ${result.videoError}`
+							: ''}
+					{result?.location ?? result?.uri ?? ''}
+				</Text>
+			) : null}
+			{canProbe && recording && recorderUi.session
+				? recorderUi.session.participants.map(person => {
+						const hookFn = findUseIsSpeaking()
+						return hookFn ? (
+							<SpeakingProbe
+								key={person.userId}
+								userId={person.userId}
+								hookFn={hookFn}
+							/>
+						) : null
+					})
+				: null}
+			{void nowMs}
+		</View>
+	)
+}
+
+// ---------------------------------------------------------------------------
 // Recorder sheet
 // ---------------------------------------------------------------------------
 
