@@ -97,9 +97,33 @@ jobs:
         shell: pwsh
         run: ./scripts/test-native.ps1
 
+      - name: Diagnose native toolchain paths
+        shell: pwsh
+        run: |
+          Write-Host "::warning title=toolchain::JAVA_HOME=$env:JAVA_HOME"
+          Write-Host "::warning title=toolchain::KOTLINC_HOME=$env:KOTLINC_HOME kotlinc_exists=$(Test-Path "$env:KOTLINC_HOME\bin\kotlinc.bat")"
+          Write-Host "::warning title=toolchain::ANDROID_SDK_ROOT=$env:ANDROID_SDK_ROOT androidjar=$(Test-Path "$env:ANDROID_SDK_ROOT\platforms\android-36\android.jar")"
+          Write-Host "::warning title=toolchain::d8_dirs=$((Get-ChildItem "$env:ANDROID_SDK_ROOT\build-tools" -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ',')"
+
       - name: Build native plugin jar (DEX)
         shell: pwsh
-        run: ./scripts/build-native.ps1
+        run: |
+          ./scripts/build-native.ps1 2>&1 | Tee-Object -FilePath build-native.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-native.log -Tail 25 | ForEach-Object {
+              $msg = $_ -replace '[^[:print:]]','' -replace ',',' '
+              Write-Host "::error title=DEX build failed::$msg"
+            }
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload native build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-native-log
+          path: build-native.log
+          if-no-files-found: ignore
 
       - name: Package release zip and index
         run: node scripts/package.mjs
