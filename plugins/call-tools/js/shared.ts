@@ -25,6 +25,7 @@ export interface Settings {
 	ticketNotificationsEnabled: boolean
 	ticketGuildId: string
 	ticketCategoryId: string
+	ticketCategoryName: string
 	ticketNotificationDurationSec: number
 }
 
@@ -40,6 +41,7 @@ export const DefaultSettings: Settings = {
 	ticketNotificationsEnabled: false,
 	ticketGuildId: '',
 	ticketCategoryId: '',
+	ticketCategoryName: '',
 	ticketNotificationDurationSec: 8,
 }
 

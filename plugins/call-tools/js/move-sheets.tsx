@@ -328,131 +328,51 @@ export function MoveSheet({
 					? 'Movendo participante...'
 					: 'Resultado'
 
-	const header = (
-		<View
-			style={{
-				flexDirection: 'row',
-				alignItems: 'center',
-				justifyContent: 'space-between',
-				paddingHorizontal: 16,
-				paddingTop: 8,
-				paddingBottom: 4,
-			}}
-		>
-			<Text style={styles.title}>{stageTitle}</Text>
-			<Pressable
-				accessibilityRole="button"
-				accessibilityLabel="Fechar"
-				onPress={close}
-				style={{
-					width: 36,
-					height: 36,
-					borderRadius: 18,
-					alignItems: 'center',
-					justifyContent: 'center',
-					backgroundColor: '#2b2d31',
-				}}
-			>
-				<Text
-					style={{
-						color: '#f2f3f5',
-						fontSize: 16,
-						fontWeight: '700' as const,
-					}}
-				>
-					✕
-				</Text>
-			</Pressable>
-		</View>
-	)
-
-	const footer = (
-		<View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
-			{screen === 'members' ? (
-				<View style={styles.buttons}>
-					<Pressable
-						style={[styles.button, styles.cancelButton]}
-						onPress={() => setSelected(new Set())}
-					>
-						<Text style={styles.cancelText}>Cancelar seleção</Text>
-					</Pressable>
-					<Pressable
-						style={[
-							styles.button,
-							styles.primaryButton,
-							chosen.length === 0 ? styles.disabledButton : null,
-						]}
-						disabled={chosen.length === 0}
-						onPress={loadDestinations}
-					>
-						<Text style={styles.primaryText}>Escolher destino</Text>
-					</Pressable>
-				</View>
-			) : screen === 'destinations' ? (
-				<View style={styles.buttons}>
-					<Pressable
-						style={[styles.button, styles.cancelButton]}
-						onPress={() => setScreen('members')}
-					>
-						<Text style={styles.cancelText}>Voltar à seleção</Text>
-					</Pressable>
-					<Pressable
-						style={[styles.button, styles.cancelButton]}
-						onPress={close}
-					>
-						<Text style={styles.cancelText}>Fechar</Text>
-					</Pressable>
-				</View>
-			) : (
-				<>
-					{moving ? (
-						<View style={styles.buttons}>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={() => {
-									cancelRef.current = true
-								}}
-							>
-								<Text style={styles.cancelText}>
-									Cancelar restantes
-								</Text>
-							</Pressable>
-						</View>
-					) : null}
-					<View style={styles.buttons}>
-						<Pressable
-							style={[styles.button, styles.cancelButton]}
-							disabled={moving}
-							onPress={() => {
-								setScreen('members')
-								setResults([])
-								setConfirmDestination(null)
-							}}
-						>
-							<Text style={styles.cancelText}>
-								Voltar à seleção
-							</Text>
-						</Pressable>
-						<Pressable
-							style={[styles.button, styles.primaryButton]}
-							onPress={close}
-						>
-							<Text style={styles.primaryText}>Fechar</Text>
-						</Pressable>
-					</View>
-				</>
-			)}
-		</View>
-	)
-
 	return (
 		<Design.BottomSheet
-			startHeight={Math.round(windowHeight * 0.92)}
+			startHeight={Math.round(windowHeight * 0.85)}
 			handleDisabled
-			header={header}
-			footer={footer}
 		>
-			<View style={styles.container}>
+			<View
+				style={[
+					styles.container,
+					{ height: Math.round(windowHeight * 0.85) },
+				]}
+			>
+				<View
+					style={{
+						flexDirection: 'row',
+						alignItems: 'center',
+						justifyContent: 'space-between',
+						paddingTop: 4,
+						paddingBottom: 4,
+					}}
+				>
+					<Text style={styles.title}>{stageTitle}</Text>
+					<Pressable
+						accessibilityRole="button"
+						accessibilityLabel="Fechar"
+						onPress={close}
+						style={{
+							width: 36,
+							height: 36,
+							borderRadius: 18,
+							alignItems: 'center',
+							justifyContent: 'center',
+							backgroundColor: '#2b2d31',
+						}}
+					>
+						<Text
+							style={{
+								color: '#f2f3f5',
+								fontSize: 16,
+								fontWeight: '700' as const,
+							}}
+						>
+							✕
+						</Text>
+					</Pressable>
+				</View>
 				{screen === 'members' && (
 					<>
 						<Text style={styles.subtitle}>
@@ -472,8 +392,7 @@ export function MoveSheet({
 						) : null}
 						<BottomSheetScrollView
 							style={{
-								maxHeight: Math.round(windowHeight * 0.58),
-								flexShrink: 1,
+								flex: 1,
 							}}
 							contentContainerStyle={{ paddingBottom: 8 }}
 							keyboardShouldPersistTaps="handled"
@@ -489,6 +408,31 @@ export function MoveSheet({
 							))}
 						</BottomSheetScrollView>
 						<SheetRecorderSection channelId={sourceChannelId} />
+						<View style={styles.buttons}>
+							<Pressable
+								style={[styles.button, styles.cancelButton]}
+								onPress={() => setSelected(new Set())}
+							>
+								<Text style={styles.cancelText}>
+									Cancelar seleção
+								</Text>
+							</Pressable>
+							<Pressable
+								style={[
+									styles.button,
+									styles.primaryButton,
+									chosen.length === 0
+										? styles.disabledButton
+										: null,
+								]}
+								disabled={chosen.length === 0}
+								onPress={loadDestinations}
+							>
+								<Text style={styles.primaryText}>
+									Escolher destino
+								</Text>
+							</Pressable>
+						</View>
 					</>
 				)}
 
@@ -509,7 +453,7 @@ export function MoveSheet({
 						) : null}
 						<BottomSheetScrollView
 							style={{
-								maxHeight: Math.round(windowHeight * 0.62),
+								flex: 1,
 							}}
 							contentContainerStyle={{ paddingBottom: 8 }}
 							keyboardShouldPersistTaps="handled"
@@ -602,6 +546,22 @@ export function MoveSheet({
 								)
 							})}
 						</BottomSheetScrollView>
+						<View style={styles.buttons}>
+							<Pressable
+								style={[styles.button, styles.cancelButton]}
+								onPress={() => setScreen('members')}
+							>
+								<Text style={styles.cancelText}>
+									Voltar à seleção
+								</Text>
+							</Pressable>
+							<Pressable
+								style={[styles.button, styles.cancelButton]}
+								onPress={close}
+							>
+								<Text style={styles.cancelText}>Fechar</Text>
+							</Pressable>
+						</View>
 					</>
 				)}
 
@@ -634,6 +594,41 @@ export function MoveSheet({
 							{!results.length ? (
 								<Text style={styles.hint}>Movendo...</Text>
 							) : null}
+						</View>
+						{moving ? (
+							<View style={styles.buttons}>
+								<Pressable
+									style={[styles.button, styles.cancelButton]}
+									onPress={() => {
+										cancelRef.current = true
+									}}
+								>
+									<Text style={styles.cancelText}>
+										Cancelar restantes
+									</Text>
+								</Pressable>
+							</View>
+						) : null}
+						<View style={styles.buttons}>
+							<Pressable
+								style={[styles.button, styles.cancelButton]}
+								disabled={moving}
+								onPress={() => {
+									setScreen('members')
+									setResults([])
+									setConfirmDestination(null)
+								}}
+							>
+								<Text style={styles.cancelText}>
+									Voltar à seleção
+								</Text>
+							</Pressable>
+							<Pressable
+								style={[styles.button, styles.primaryButton]}
+								onPress={close}
+							>
+								<Text style={styles.primaryText}>Fechar</Text>
+							</Pressable>
 						</View>
 					</>
 				)}

@@ -220,6 +220,14 @@ export default function SettingsComponent({
 									: 'Nenhum servidor configurado'
 							}
 						/>
+						<TableRow
+							label="Categoria de tickets"
+							subLabel={
+								stored.ticketCategoryId
+									? `${stored.ticketCategoryName || 'Categoria'} (${stored.ticketCategoryId})`
+									: 'Nenhuma categoria salva — segure uma categoria na lista ou escolha abaixo'
+							}
+						/>
 						<View
 							style={{
 								paddingHorizontal: 16,
@@ -275,9 +283,13 @@ export default function SettingsComponent({
 										? 'Categoria selecionada'
 										: 'Toque para monitorar esta categoria'
 								}
-								onPress={() =>
+								onPress={() => {
 									void set('ticketCategoryId', category.id)
-								}
+									void set(
+										'ticketCategoryName',
+										category.name,
+									)
+								}}
 							/>
 						))}
 						<TableRow

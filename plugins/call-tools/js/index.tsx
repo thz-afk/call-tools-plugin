@@ -567,10 +567,12 @@ export default plugin<{ jsonStorage: Settings }>({
 									await jsonStorage.set({
 										ticketGuildId: category.guildId,
 										ticketCategoryId: category.id,
+										ticketCategoryName: category.name,
 									})
 									setSettings({
 										ticketGuildId: category.guildId,
 										ticketCategoryId: category.id,
+										ticketCategoryName: category.name,
 									})
 									markHook(
 										'ticket category (long-press)',
