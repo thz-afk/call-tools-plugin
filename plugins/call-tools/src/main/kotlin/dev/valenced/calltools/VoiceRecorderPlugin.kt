@@ -62,7 +62,7 @@ val callToolsNativePlugin = plugin {
         withAppContext { context -> activeController.setContext(context.applicationContext) }
 
         // Preferred remote path: decoded WebRTC AudioTrackSink callbacks, before Android mixing.
-        val observer = WebRtcAudioObserver(classLoader, activeController) { message, error ->
+        val observer = WebRtcAudioObserver(classLoader, dexFinder, activeController) { message, error ->
             if (error != null) log.w(message, error) else log.i(message)
         }
         webRtcObserver = observer
@@ -237,6 +237,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     private val additionalTrackSessions = ConcurrentHashMap<Int, AudioRecordingSession>()
     private val webRtcSessions = ConcurrentHashMap<Int, AudioRecordingSession>()
     private val webRtcSourceStats = ConcurrentHashMap<Int, LongArray>()
+    private val webRtcAudioSeen = AtomicBoolean(false)
     private val primaryTrackIdentity = AtomicReference<Int?>(null)
     @Volatile private var webRtcAddSinkHooks = 0
     @Volatile private var webRtcSinkMethodHooks = 0
@@ -319,6 +320,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             AudioRecordingSession(directory, active.startedAt, "webrtc-track-$identity.wav", active.startElapsedRealtimeNanos)
         }
         target.offer(pcm16, AudioSpec(sampleRate, channels), identity)
+        webRtcAudioSeen.set(true)
         val stats = webRtcSourceStats.computeIfAbsent(identity) { longArrayOf(0L, 0L, 0L) }
         stats[0]++
         stats[1] += pcm16.size.toLong()
@@ -344,6 +346,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         additionalTrackSessions.clear()
         webRtcSessions.clear()
         webRtcSourceStats.clear()
+        webRtcAudioSeen.set(false)
         primaryTrackIdentity.set(null)
         session = AudioRecordingSession(dir, timestamp, "audio.wav", startedElapsedNanos)
         microphoneSession = if (captureLocalMic && microphoneReadHooks > 0) {
@@ -359,6 +362,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             "webRtcAddSinkHooks" to webRtcAddSinkHooks,
             "webRtcSinkMethodHooks" to webRtcSinkMethodHooks,
             "webRtcDiscoveryError" to webRtcDiscoveryError,
+            "fallbackCaptureMode" to (captureAudio && !webRtcAudioSeen.get()),
             "microphoneReadHooks" to microphoneReadHooks,
             "microphoneReadHookFailures" to microphoneReadHookFailures,
             "captureLocalMic" to (microphoneSession != null),
@@ -387,12 +391,16 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         observation.firstWriteNanos.compareAndSet(0, now)
         observation.lastWriteNanos.set(now)
 
-        // Only tracks the client itself labels as voice communication (or speech
-        // content) count as call voice. USAGE_UNKNOWN is inventoried in the
-        // diagnostics but never accepted as voice without that evidence; it is
-        // only captured when the user explicitly opted into non-voice sounds.
+        // If Discord does not expose a WebRTC sink, AudioTrack.write is the only
+        // remote-playback fallback. Some Discord builds label call playback as MEDIA
+        // or UNKNOWN instead of VOICE_COMMUNICATION; accept those two usages only in
+        // that fallback mode. Ringtone/notification/signalling usages remain excluded.
+        // A method hook being installed does not prove that Discord ever calls it.
+        // Keep AudioTrack fallback enabled until the first real WebRTC PCM frame arrives.
+        val audioTrackFallbackVoice = !webRtcAudioSeen.get() &&
+            (usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_UNKNOWN)
         val voiceTrack = usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
-            contentType == AudioAttributes.CONTENT_TYPE_SPEECH
+            contentType == AudioAttributes.CONTENT_TYPE_SPEECH || audioTrackFallbackVoice
         val allowedNonVoice = includeNonVoiceAudio && usage != AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
         if (!voiceTrack && !allowedNonVoice) {
             observation.rejectedWrites.incrementAndGet()
@@ -750,6 +758,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
             additionalTrackSessions.clear()
             webRtcSessions.clear()
             webRtcSourceStats.clear()
+            webRtcAudioSeen.set(false)
             primaryTrackIdentity.set(null)
             recordingDirectory = null
         }
@@ -765,6 +774,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         additionalTrackSessions.clear()
         webRtcSessions.clear()
         webRtcSourceStats.clear()
+        webRtcAudioSeen.set(false)
         primaryTrackIdentity.set(null)
         recordingDirectory = null
         active?.abort()
@@ -780,7 +790,13 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         "webRtcAddSinkHooks" to webRtcAddSinkHooks,
         "webRtcSinkMethodHooks" to webRtcSinkMethodHooks,
         "webRtcDiscoveryError" to webRtcDiscoveryError,
+        "fallbackCaptureMode" to (session?.isActive == true && captureCallAudio && !webRtcAudioSeen.get()),
         "webRtcCapturedBytes" to webRtcSessions.values.sumOf { it.capturedBytes },
+        "audioTrackWriteCalls" to trackInventory.values.sumOf { it.writeCalls.get() },
+        "audioTrackAcceptedWrites" to trackInventory.values.sumOf { it.acceptedWrites.get() },
+        "audioTrackRejectedWrites" to trackInventory.values.sumOf { it.rejectedWrites.get() },
+        "microphoneReadCalls" to microphoneSources.values.sumOf { it[1] },
+        "microphoneRejectedReads" to microphoneSources.values.sumOf { it[3] },
         "webRtcTrackInventory" to webRtcSourceStats.map { (id, stats) ->
             val trackSession = webRtcSessions[id]
             mapOf(

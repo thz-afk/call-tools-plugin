@@ -1,4 +1,4 @@
-// Static source checks for Call Tools 0.2.7 (adapted from the source-update
+// Static source checks for Call Tools 0.2.8 (adapted from the source-update
 // package to this repository's plugins/call-tools layout).
 // Usage: node scripts/verify-calltools.mjs
 
@@ -12,7 +12,7 @@ const pluginDir = join(root, 'plugins/call-tools')
 const read = rel => readFileSync(join(pluginDir, rel), 'utf8')
 
 const manifest = JSON.parse(read('manifest.json'))
-assert.equal(manifest.version, '0.2.7', 'manifest version must be 0.2.7')
+assert.equal(manifest.version, '0.2.8', 'manifest version must be 0.2.8')
 assert.equal(manifest.dist?.script, 'index.js')
 assert.equal(manifest.dist?.android?.path, 'plugin.jar')
 assert.equal(
@@ -24,7 +24,7 @@ assert.ok(
 	'valenced.api dependency missing',
 )
 assert.ok(manifest.dependencies?.discord, 'discord dependency missing')
-console.log('PASS manifest 0.2.7 hybrid dist')
+console.log('PASS manifest 0.2.8 hybrid dist')
 
 const sources = {
 	index: read('js/index.tsx'),
@@ -47,9 +47,9 @@ const checks = [
 		/function MoveSheet\(/,
 	],
 	[
-		'Scrollable sheet (no nested ScrollView)',
+		'Gesture-aware BottomSheet scroll container',
 		sources.moveSheets,
-		/scrollable startExpanded/,
+		/BottomSheetScrollView/,
 	],
 	[
 		'BottomSheet classic container',
@@ -111,6 +111,18 @@ const checks = [
 	],
 	['Ticket CHANNEL_CREATE listener', sources.tickets, /CHANNEL_CREATE/],
 	['WebRTC addSink observer', sources.observer, /addSink/],
+	['DEX onData discovery fallback', sources.observer, /onData\.classes\.v1/],
+	[
+		'MEDIA/UNKNOWN AudioTrack fallback',
+		sources.kotlin,
+		/audioTrackFallbackVoice/,
+	],
+	[
+		'Fallback stays active until real WebRTC PCM arrives',
+		sources.kotlin,
+		/webRtcAudioSeen/,
+	],
+	['AudioTrack write telemetry', sources.kotlin, /audioTrackWriteCalls/],
 	['Canvas-drawn names (no HTML names)', sources.renderer, /drawText/],
 ]
 for (const [label, source, pattern] of checks) {
@@ -132,7 +144,7 @@ for (const forbidden of [
 }
 console.log('PASS inline move flow removed')
 
-const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.7.zip')
+const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.8.zip')
 if (existsSync(zipPath)) {
 	console.log(`PASS release zip present: ${zipPath}`)
 } else {

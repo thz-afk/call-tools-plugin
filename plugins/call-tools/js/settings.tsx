@@ -55,9 +55,20 @@ export default function SettingsComponent({
 				`${PLUGIN_ID}.recording.status`,
 				[],
 			)
+			const captureHook = [
+				`webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} (${status.webRtcCapturedBytes ?? 0}B)`,
+				`AudioTrack hooks=${status.hookedMethods ?? 0} writes=${status.audioTrackWriteCalls ?? 0} accepted=${status.audioTrackAcceptedWrites ?? 0} rejected=${status.audioTrackRejectedWrites ?? 0}`,
+				`micRead hooks=${status.microphoneReadHooks ?? 0} reads=${status.microphoneReadCalls ?? 0}`,
+				status.fallbackCaptureMode ? 'fallback=MEDIA/UNKNOWN' : '',
+				status.webRtcDiscoveryError
+					? `webrtc erro: ${status.webRtcDiscoveryError}`
+					: '',
+			]
+				.filter(Boolean)
+				.join(' | ')
 			updateDiagnostics({
 				kotlinState: 'ok (recording.status)',
-				captureHook: `webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} audiotrack=${status.hookedMethods ?? 0} micRead=${status.microphoneReadHooks ?? 0}`,
+				captureHook,
 				recorderState: status.recording ? 'recording' : 'idle',
 				recorderSamples: String(status.capturedBytes ?? 0),
 				recorderFormat: `webrtc ${status.webRtcCapturedBytes ?? 0}B · fallback ${status.capturedBytes ?? 0}B · mic ${status.microphoneCapturedBytes ?? 0}B`,

@@ -246,9 +246,36 @@ function useSpeakingHookAvailable(): boolean {
 
 function summarizeStatus(status: NativeStatus): string {
 	const webrtcBytes = Number(status.webRtcCapturedBytes ?? 0)
+	const trackInventory = status.trackInventory ?? []
+	const writeCalls = Number(
+		status.audioTrackWriteCalls ??
+			trackInventory.reduce(
+				(sum, track) => sum + Number(track.writeCalls ?? 0),
+				0,
+			),
+	)
+	const rejectedWrites = Number(
+		status.audioTrackRejectedWrites ??
+			trackInventory.reduce(
+				(sum, track) => sum + Number(track.rejectedWrites ?? 0),
+				0,
+			),
+	)
+	const micSources = status.microphoneSources ?? []
+	const micReads = Number(
+		status.microphoneReadCalls ??
+			micSources.reduce(
+				(sum, source) => sum + Number(source.readCalls ?? 0),
+				0,
+			),
+	)
 	return [
 		`webrtc onData hooks=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} bytes=${webrtcBytes}`,
-		`audiotrack hooks=${status.hookedMethods ?? 0} micRead hooks=${status.microphoneReadHooks ?? 0}`,
+		`audiotrack hooks=${status.hookedMethods ?? 0} writes=${writeCalls} rejected=${rejectedWrites} bytes=${status.capturedBytes ?? 0}`,
+		`micRead hooks=${status.microphoneReadHooks ?? 0} reads=${micReads} rejected=${status.microphoneRejectedReads ?? 0} bytes=${status.microphoneCapturedBytes ?? 0}`,
+		status.fallbackCaptureMode
+			? 'fallback=AudioTrack MEDIA/UNKNOWN (até chegar WebRTC)'
+			: '',
 		status.webRtcDiscoveryError
 			? `webrtc: ${status.webRtcDiscoveryError}`
 			: '',
@@ -336,13 +363,16 @@ export async function startRecording(channelId: string): Promise<boolean> {
 						Number(status.webRtcCapturedBytes ?? 0) +
 						Number(status.capturedBytes ?? 0) +
 						Number(status.microphoneCapturedBytes ?? 0)
+					updateDiagnostics({
+						recorderSamples: String(total),
+						captureHook: summarizeStatus(status),
+					})
 					if (total > 0) {
 						markHook('recorder.firstBytes', 'received')
-						updateDiagnostics({ recorderSamples: String(total) })
 					} else {
 						markHook('recorder.firstBytes', 'no samples yet')
 						setRecorderUi({
-							detail: 'Sessão iniciada, mas nenhuma amostra de áudio chegou ainda. Confira se você está conectado à call e fale por alguns segundos.',
+							detail: 'Sessão aberta, mas sem amostras ainda. O diagnóstico separa hooks instalados de chamadas reais; fale na call e aguarde alguns segundos para confirmar a captura.',
 						})
 					}
 				} catch {}
@@ -923,9 +953,10 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 				) : null}
 				{state === 'idle' ? (
 					<Text style={styles.subtitle}>
-						Grava as vozes remotas da call e observa seu microfone
-						já aberto pelo Discord, sem abrir um segundo gravador.
-						Avise as pessoas da call antes de gravar.
+						Grava as vozes remotas e observa o microfone já aberto
+						pelo Discord. Quando o WebRTC não está disponível, o
+						fallback pode incluir outros sons de mídia do próprio
+						Discord. Avise as pessoas da call antes de gravar.
 					</Text>
 				) : null}
 

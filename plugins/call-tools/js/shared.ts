@@ -232,6 +232,13 @@ export interface NativeStatus {
 	webRtcSinkMethodHooks?: number
 	webRtcDiscoveryError?: string
 	webRtcCapturedBytes?: number
+	fallbackCaptureMode?: boolean
+	audioTrackWriteCalls?: number
+	audioTrackAcceptedWrites?: number
+	audioTrackRejectedWrites?: number
+	microphoneReadCalls?: number
+	microphoneRejectedReads?: number
+	microphoneSources?: Array<Record<string, unknown>>
 	microphoneReadHooks?: number
 	microphoneReadHookFailures?: number
 	captureLocalMic?: boolean

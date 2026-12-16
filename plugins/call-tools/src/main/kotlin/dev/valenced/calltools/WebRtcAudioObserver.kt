@@ -1,10 +1,13 @@
 package dev.valenced.calltools
 
+import app.valenced.xposed.api.DexFinder
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import org.luckypray.dexkit.wrap.DexClass
 
 /**
  * Observes decoded remote WebRTC audio at AudioTrack.addSink()/AudioTrackSink.onData().
@@ -13,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class WebRtcAudioObserver(
     private val classLoader: ClassLoader,
+    private val dexFinder: DexFinder,
     private val controller: VoiceRecorderController,
     private val log: (String, Throwable?) -> Unit,
 ) {
@@ -34,26 +38,21 @@ internal class WebRtcAudioObserver(
             javaClass.classLoader,
         ).distinct()
         val audioTrackNames = listOf("org.webrtc.AudioTrack", "com.discord.rtc.AudioTrack")
-        val audioTrackClass = candidateLoaders.asSequence().flatMap { loader ->
+        val namedAudioTrackClass = candidateLoaders.asSequence().flatMap { loader ->
             audioTrackNames.asSequence().mapNotNull { name -> runCatching { loader.loadClass(name) }.getOrNull() }
         }.firstOrNull()
-        if (audioTrackClass == null) {
-            discoveryError = "Classe org.webrtc.AudioTrack não encontrada no classLoader do Discord."
-            controller.setWebRtcHookStatus(0, 0, discoveryError)
-            log(discoveryError, null)
-            return emptyList()
-        }
-
-        val addSinkMethods = audioTrackClass.methods.filter { method ->
-            method.name == "addSink" && method.parameterTypes.size == 1 &&
-                (method.parameterTypes[0].isInterface || method.parameterTypes[0].simpleName.contains("AudioSink", ignoreCase = true))
-        }.distinctBy(::signature)
+        // Discord may relocate WebRTC classes. DexKit finds the stable addSink method
+        // signature even when the package/class name no longer matches upstream.
+        val audioTrackClass = namedAudioTrackClass ?: discoverAudioTrackClass()
+        val addSinkMethods = audioTrackClass?.methods?.filter(::isAddSinkMethod)
+            ?.distinctBy(::signature).orEmpty()
 
         if (addSinkMethods.isEmpty()) {
-            discoveryError = "AudioTrack foi encontrado, mas nenhum método addSink(interface) foi identificado."
-            controller.setWebRtcHookStatus(0, 0, discoveryError)
-            log(discoveryError, null)
-            return emptyList()
+            discoveryError = if (audioTrackClass == null) {
+                "AudioTrack.addSink não foi encontrado por nome nem pelo DEX; tentando localizar onData diretamente."
+            } else {
+                "AudioTrack foi localizado, mas addSink(interface) não foi identificado; tentando localizar onData diretamente."
+            }
         }
 
         for (method in addSinkMethods) {
@@ -66,15 +65,75 @@ internal class WebRtcAudioObserver(
                 })
                 unhooks += hook
                 addSinkHookCount++
-            }.onFailure { error -> log("Falha ao observar ${signature(method)}", error) }
+            }.onFailure { error ->
+                discoveryError = "Falha ao hookar ${signature(method)}: ${error.message ?: error.javaClass.simpleName}"
+                log("Falha ao observar ${signature(method)}", error)
+            }
         }
 
-        if (addSinkHookCount == 0 && discoveryError.isBlank()) {
-            discoveryError = "A classe WebRTC AudioTrack existe, mas não foi possível instalar hook em addSink()."
+        // A plugin can be enabled after Discord has already called addSink(). In
+        // that case the addSink hook will never see the existing sink; scan concrete
+        // onData implementations in DEX and attach to those methods as a late-enable fallback.
+        val directHooksBefore = sinkMethodHookCount
+        discoverAndHookExistingSinkImplementations()
+        if (sinkMethodHookCount == directHooksBefore && addSinkHookCount == 0 && discoveryError.isBlank()) {
+            discoveryError = "Nenhum hook addSink/onData pôde ser instalado."
         }
         controller.setWebRtcHookStatus(addSinkHookCount, sinkMethodHookCount, discoveryError)
-        log("WebRTC AudioTrack.addSink: $addSinkHookCount hook(s) instalado(s).", null)
+        log("WebRTC: addSink=$addSinkHookCount, onData=$sinkMethodHookCount hook(s).", null)
         return unhooks.toList()
+    }
+
+    private fun isAddSinkMethod(method: Method): Boolean =
+        method.name == "addSink" && method.parameterTypes.size == 1 &&
+            (method.parameterTypes[0].isInterface ||
+                method.parameterTypes[0].simpleName.contains("AudioSink", ignoreCase = true))
+
+    private fun discoverAudioTrackClass(): Class<*>? = runCatching {
+        dexFinder.findClass {
+            matcher {
+                methods {
+                    add {
+                        name = "addSink"
+                        paramTypes(null as String?)
+                    }
+                }
+            }
+        }
+    }.getOrNull()?.takeIf { candidate -> candidate.methods.any(::isAddSinkMethod) }
+
+    private fun discoverAndHookExistingSinkImplementations() {
+        val candidates = runCatching {
+            dexFinder.findValue(
+                "call-tools.webrtc.onData.classes.v1",
+                { classes -> classes.joinToString("\n") { it.descriptor } },
+                { encoded ->
+                    encoded.lineSequence().filter { it.isNotBlank() }.mapNotNull { descriptor ->
+                        runCatching { DexClass(descriptor).getInstance(classLoader) }.getOrNull()
+                    }.toList()
+                },
+            ) {
+                findClass {
+                    matcher {
+                        methods {
+                            add {
+                                name = "onData"
+                                returnType = "void"
+                                paramTypes("java.nio.ByteBuffer", "int", "int", "int", "int")
+                            }
+                        }
+                    }
+                }
+            }
+        }.onFailure { error ->
+            discoveryError = "Falha na busca DEX por onData(ByteBuffer, int, int, int, int): ${error.message ?: error.javaClass.simpleName}"
+            log("Falha ao buscar implementações WebRTC no DEX", error)
+        }.getOrNull().orEmpty()
+
+        candidates.forEach(::hookSinkImplementation)
+        if (candidates.isNotEmpty() && sinkMethodHookCount > 0 && addSinkHookCount == 0) {
+            discoveryError = "addSink não foi localizado; ${sinkMethodHookCount} implementação(ões) onData foram conectadas diretamente pelo DEX."
+        }
     }
 
     /** Unhooks both the initial addSink interceptors and sink callbacks discovered later. */
@@ -102,6 +161,7 @@ internal class WebRtcAudioObserver(
         val candidates = hierarchy.asSequence()
             .flatMap { it.declaredMethods.asSequence() }
             .filter(::isAudioDataMethod)
+            .filter { !Modifier.isAbstract(it.modifiers) && !it.declaringClass.isInterface }
             .distinctBy(::signature)
             .toList()
 

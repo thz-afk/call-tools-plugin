@@ -1,7 +1,8 @@
 import { ActionSheetActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
+import { BottomSheet as GorhomBottomSheet } from '@valenced/externals/gorhom'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Image, Pressable, Text, View } from 'react-native'
+import { Image, Pressable, Text, useWindowDimensions, View } from 'react-native'
 import {
 	canWithPermission,
 	channelGuildId,
@@ -22,6 +23,7 @@ import type { MoveAttemptResult } from './pure/move-logic'
 import type { ControlButtonDescriptor } from './recorder'
 
 const MOVE_SHEET_KEY = 'call-tools-move'
+const { BottomSheetScrollView } = GorhomBottomSheet
 
 export interface MoveSheetProps {
 	sourceChannelId: string
@@ -200,6 +202,7 @@ export function MoveSheet({
 	const [moving, setMoving] = useState(false)
 	const cancelRef = useRef(false)
 	const [loadError, setLoadError] = useState<string | null>(null)
+	const { height: windowHeight } = useWindowDimensions()
 
 	const sourceChannel = useMemo(
 		() => getChannelRecord(sourceChannelId),
@@ -317,8 +320,13 @@ export function MoveSheet({
 		participants.find(p => p.id === userId)?.name ?? userId
 
 	return (
-		<Design.BottomSheet scrollable startExpanded>
-			<View style={styles.container}>
+		<Design.BottomSheet startExpanded>
+			<BottomSheetScrollView
+				style={{ maxHeight: Math.round(windowHeight * 0.76) }}
+				contentContainerStyle={styles.container}
+				keyboardShouldPersistTaps="handled"
+				showsVerticalScrollIndicator
+			>
 				{screen === 'members' && (
 					<>
 						<Text style={styles.title}>Mover participantes</Text>
@@ -569,7 +577,7 @@ export function MoveSheet({
 						</View>
 					</>
 				)}
-			</View>
+			</BottomSheetScrollView>
 		</Design.BottomSheet>
 	)
 }
