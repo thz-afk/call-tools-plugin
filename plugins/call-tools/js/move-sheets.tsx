@@ -1,8 +1,14 @@
 import { ActionSheetActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
-import { BottomSheet as GorhomBottomSheet } from '@valenced/externals/gorhom'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Image, Pressable, Text, useWindowDimensions, View } from 'react-native'
+import {
+	Image,
+	Pressable,
+	ScrollView,
+	Text,
+	useWindowDimensions,
+	View,
+} from 'react-native'
 import {
 	canWithPermission,
 	channelGuildId,
@@ -23,7 +29,6 @@ import type { MoveAttemptResult } from './pure/move-logic'
 import type { ControlButtonDescriptor } from './recorder'
 
 const MOVE_SHEET_KEY = 'call-tools-move'
-const { BottomSheetScrollView } = GorhomBottomSheet
 
 export interface MoveSheetProps {
 	sourceChannelId: string
@@ -321,12 +326,7 @@ export function MoveSheet({
 
 	return (
 		<Design.BottomSheet startExpanded>
-			<BottomSheetScrollView
-				style={{ maxHeight: Math.round(windowHeight * 0.76) }}
-				contentContainerStyle={styles.container}
-				keyboardShouldPersistTaps="handled"
-				showsVerticalScrollIndicator
-			>
+			<View style={styles.container}>
 				{screen === 'members' && (
 					<>
 						<Text style={styles.title}>Mover participantes</Text>
@@ -400,7 +400,15 @@ export function MoveSheet({
 								{destinationsError}
 							</Text>
 						) : null}
-						<View>
+						<ScrollView
+							style={{
+								maxHeight: Math.round(windowHeight * 0.56),
+							}}
+							contentContainerStyle={{ paddingBottom: 8 }}
+							nestedScrollEnabled={true}
+							keyboardShouldPersistTaps="handled"
+							showsVerticalScrollIndicator={true}
+						>
 							{destinations.map(destination => {
 								const isConfirming =
 									confirmDestination?.id === destination.id
@@ -487,7 +495,7 @@ export function MoveSheet({
 									</View>
 								)
 							})}
-						</View>
+						</ScrollView>
 						<View style={styles.buttons}>
 							<Pressable
 								style={[styles.button, styles.cancelButton]}
@@ -577,7 +585,7 @@ export function MoveSheet({
 						</View>
 					</>
 				)}
-			</BottomSheetScrollView>
+			</View>
 		</Design.BottomSheet>
 	)
 }
