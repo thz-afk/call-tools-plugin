@@ -9,6 +9,7 @@ on:
       - 'package.json'
       - 'bun.lock'
       - 'tsconfig.base.json'
+      - '.gitattributes'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
