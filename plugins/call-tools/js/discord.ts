@@ -1,10 +1,15 @@
 import { ToastActionCreators } from '@valenced/discord/actions'
-import { Stores } from '@valenced/discord/flux'
+import { onFluxEventDispatched, Stores } from '@valenced/discord/flux'
 import { Clipboard } from '@valenced/externals/react-native-clipboard'
 import { lookupModule } from '@valenced/modules/finders'
 import { withName, withProps } from '@valenced/modules/finders/filters'
 import { addDiagnosticError } from './shared'
-import type { PlayerParticipant } from './pure/player'
+export interface VoiceParticipantInfo {
+	id: string
+	name: string
+	username: string
+	avatarUrl?: string
+}
 
 type AnyRecord = Record<string, any>
 
@@ -153,7 +158,7 @@ function normalizeVoiceState(
 export function getVoiceParticipants(
 	channel: AnyRecord,
 	showAvatars = true,
-): PlayerParticipant[] {
+): VoiceParticipantInfo[] {
 	const channelId = String(channel?.id ?? '')
 	const guildId = channelGuildId(channel)
 	const attempts: Array<() => unknown> = [
@@ -178,7 +183,7 @@ export function getVoiceParticipants(
 
 	const currentUserId = getCurrentUserId()
 	const seen = new Set<string>()
-	const participants: PlayerParticipant[] = []
+	const participants: VoiceParticipantInfo[] = []
 	for (const item of items) {
 		const normalized = normalizeVoiceState(item)
 		if (!normalized || seen.has(normalized.userId)) continue
@@ -330,6 +335,75 @@ export async function copyWarn(userId: string): Promise<boolean> {
 		addDiagnosticError('Copiar warn', error)
 		toast('Não foi possível copiar o warn.', 'critical')
 		return false
+	}
+}
+
+/**
+ * Subscribes to one Discord Flux event type (e.g. CHANNEL_CREATE). The patch
+ * callback observes the payload; returning it keeps dispatch untouched.
+ */
+export function subscribeFluxEvent(
+	type: string,
+	handler: (payload: AnyRecord) => void,
+): () => void {
+	return onFluxEventDispatched(
+		type as never,
+		((payload: AnyRecord) => {
+			try {
+				handler(payload)
+			} catch (error) {
+				addDiagnosticError(`Flux ${type}`, error)
+			}
+			return payload
+		}) as never,
+	)
+}
+
+type ChannelRouter = { transitionToChannel: (channelId: string) => void }
+
+let cachedChannelRouter: ChannelRouter | undefined
+
+/** In-client navigation to a channel via Discord's ChannelRouter module. */
+export function navigateToChannel(channelId: string): boolean {
+	try {
+		if (!cachedChannelRouter) {
+			const [module] = lookupModule(withProps('transitionToChannel'))
+			cachedChannelRouter = module as unknown as ChannelRouter | undefined
+		}
+		if (cachedChannelRouter?.transitionToChannel) {
+			cachedChannelRouter.transitionToChannel(String(channelId))
+			return true
+		}
+	} catch (error) {
+		addDiagnosticError('Navegação para canal', error)
+	}
+	return false
+}
+
+export interface GuildCategory {
+	id: string
+	name: string
+}
+
+/** Category channels (type 4) of a guild through the client's HTTP layer. */
+export async function getGuildCategories(
+	guildId: string,
+): Promise<GuildCategory[]> {
+	const http = getHttp()
+	if (!http) throw new Error('Discord HTTP module not found')
+	const { body } = await http.HTTP.get({ url: `/guilds/${guildId}/channels` })
+	return asArray(body)
+		.filter(c => c?.type === 4)
+		.map(c => ({ id: String(c.id), name: String(c.name ?? c.id) }))
+		.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+}
+
+export function getGuildName(guildId: string): string | undefined {
+	try {
+		const guild = safeStore('GuildStore')?.getGuild?.(String(guildId))
+		return guild?.name ? String(guild.name) : undefined
+	} catch {
+		return undefined
 	}
 }
 

@@ -61,3 +61,26 @@ test('retryDelayMs clamps Discord retry_after values', () => {
 	assert.equal(retryDelayMs({ body: { retry_after: 0 } }), 250)
 	assert.equal(retryDelayMs(new Error('x')), 1000)
 })
+
+test('cancelling stops the batch without new requests', async () => {
+	let calls = 0
+	let cancelled = false
+	const results = await moveMembersSequentially(
+		['1', '2', '3'],
+		{
+			patch: async () => {
+				calls++
+				cancelled = true
+			},
+			isStillInSource: () => true,
+			wait,
+		},
+		{ isCancelled: () => cancelled },
+	)
+	assert.equal(calls, 1)
+	assert.deepEqual(
+		results.map(r => r.ok),
+		[true, false, false],
+	)
+	assert.match(results[1].message, /Cancelado/)
+})

@@ -1,16 +1,25 @@
-# Call Tools — plugin híbrido para Valenced
+# Call Tools — plugin híbrido para Valenced (0.2.2)
 
-Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced, com
-três áreas:
+Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
 
-1. **Gravador de chamadas** — botão REC na barra de controles da call,
-   captura do áudio remoto decodificado, exportação WAV e player HTML com
-   avatares e eventos de fala sincronizados.
-2. **Mover participantes** — segure um canal de voz, selecione quem vai,
-   escolha o destino e mova um por um, com verificação da call de origem e
-   resultado individual.
-3. **Copiar warn** — item nos três pontinhos do perfil e no menu de
-   pressionar-e-segurar da mensagem. Copia exatamente `s!warn <ID_DO_AUTOR>`.
+1. **Gravador de chamadas** — botão REC na barra de controles da call.
+   Prefere o PCM remoto decodificado do WebRTC (sink `onData`, antes da
+   mistura), com fallback em `AudioTrack.write`; observa o microfone local
+   já aberto pelo Discord via `AudioRecord.read` (sem segundo gravador).
+   Exporta ZIP com WAVs por faixa, `session.json`, player HTML e MP4
+   H.264/AAC com participantes, presença e indicadores de fala para
+   `Downloads/Valenced Calls`.
+2. **Mover participantes inline** — pressione e segure um canal de voz,
+   toque **Mover participantes** e selecione tocando nas próprias linhas
+   dos participantes na lista do Discord (sem janela adicional). Depois
+   toque na linha do canal de destino e confirme: um PATCH por pessoa, em
+   sequência, com verificação da origem, respeito a rate limits e
+   resultado individual (inclui cancelar o restante).
+3. **Copiar warn** — nos três pontinhos do perfil e no menu de
+   pressionar-e-segurar da mensagem. Copia exatamente
+   `s!warn <ID_DO_AUTOR>` (nunca o ID da mensagem).
+4. **Notificação de tickets** — ao criar um canal na categoria monitorada,
+   mostra alerta clicável (duração configurável) que navega ao canal.
 
 ## Instalar pelo repositório do Valenced
 
@@ -18,115 +27,94 @@ três áreas:
 
    `https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/index.json`
 
-2. Atualize o repositório, procure **Call Tools** e instale.
+2. Atualize o repositório, procure **Call Tools** e instale/atualize.
 3. Ative o plugin. Se o Valenced pedir recarregamento, confirme.
 
 > A URL precisa ser a raw do `index.json` no GitHub, não a página HTML do
 > repositório.
 
-## Gravador de chamadas
+## Gravador
 
-- Entre em uma call. O botão **REC** aparece na barra de controles, ao lado
-  dos controles existentes de microfone/vídeo.
-- Pressione REC (ou STOP durante a gravação). Com a confirmação ativada nas
-  configurações, o REC abre primeiro a tela de confirmação.
-- A captura acontece no ponto de reprodução do áudio já decodificado
-  (`AudioTrack.write` dentro do processo do Discord), em uma thread separada
-  com fila limitada: a reprodução original nunca espera o disco.
-- Ao parar, o plugin salva `call.wav` no armazenamento do plugin e mostra
-  duração, formato, amostras e chunks descartados. Se a captura sair
-  silenciosa ou vazia, o estado vira **erro** — nada é apresentado como
-  sucesso falso.
-- **Exportar player** grava `call-tools-player.html` e `events.json` na
-  mesma pasta do WAV. Abra o HTML no navegador com o `call.wav` ao lado:
-  avatares, nomes e o contorno verde de quem fala sincronizam com o áudio
-  pelos eventos de fala registrados (timestamps relativos ao início).
-- **Compartilhar WAV** abre a folha de compartilhamento do Android quando o
-  host expõe um `FileProvider`; se não expuser, o erro aparece na tela e o
-  caminho do arquivo fica visível para cópia manual.
+- Entre numa call: o **REC** fica ao lado dos controles de mic/vídeo.
+- Com a confirmação ativada (padrão), o REC abre a tela de confirmação;
+  senão começa direto. STOP finaliza WAV/MP4 antes de qualquer sucesso.
+- A captura é **não-bloqueante** (cópia leve + fila limitada; disco e
+  análise em worker). Chunks perdidos viram silêncio na timeline — o tempo
+  nunca comprime — e são contados no diagnóstico.
+- **Sem rota remota audível, não há MP4 "completo"**: a sessão sai como
+  parcial (só local) ou erro, com o motivo em `session.json`. Bytes sem
+  sinal audível não contam como gravação de call.
+- O sink do WebRTC **não** é um user ID: as faixas ficam separadas por
+  sink/trilha, e quem fala vem dos eventos reais de speaking do Discord
+  (incluindo você), numa única base de relógio monotônica (`elapsedRealtimeNanos`).
+- Avise e obtenha o consentimento de quem está na call antes de gravar.
 
-Limitações honestas (detalhe em `docs/LIMITATIONS.md`):
+Detalhes de engenharia e limites: `docs/AUDIT-0.2.2.md` e
+`docs/LIMITATIONS.md`. **A gravação em aparelho real ainda não foi
+validada** — ver a matriz pendente em `docs/TEST-REPORT.md`.
 
-- A captura é **mixada**: o Android entrega a voz já misturada na saída, sem
-  faixas por participante. Não há faixas separadas nem exclusão de
-  participante do áudio com esse ponto de captura.
-- Voz e sons do app compartilham a saída. Com "incluir sons que não são
-  vozes" desligado, apenas trilhas de voz/fala são capturadas; ligado, tudo
-  que sai pela mesma rota vai para o WAV.
-- Microfone local é opcional, desligado por padrão, e exige a permissão do
-  Android. Sem permissão, o gravador entra no estado **Solicitando
-  permissão** em vez de gravar mudo.
-- Aviso: grave apenas com o consentimento de quem participa da conversa.
+## Mover participantes (inline)
 
-## Mover participantes
+1. Pressione e segure um canal de voz → **Mover participantes**.
+2. Na própria lista de canais, toque nas linhas dos participantes para
+   marcar/desmarcar (check inline). Use **Cancelar seleção** ou
+   **Escolher destino** na barra que aparece sob o canal de origem.
+3. Toque na linha do canal de voz de destino e confirme **Mover um por um**.
 
-1. Pressione e segure um canal de voz e toque **Mover participantes**.
-2. Marque uma ou mais pessoas (você fica fora da lista), **Cancelar
-   seleção** limpa tudo, **Escolher destino** lista os canais de voz do
-   servidor, e há **Voltar à seleção** a qualquer momento.
-3. Toque no destino e confirme **Mover um por um**.
-
-Cada pessoa gera uma requisição separada, em sequência: antes de cada uma,
-o plugin confere se a pessoa ainda está na call de origem; um `429` aguarda
-o rate limit e tenta de novo uma vez; um `403` interrompe o lote. O
-resultado mostra sucesso/falha por pessoa. É exigida a permissão
-`MOVE_MEMBERS` (a tela avisa quando ela falta) e conexão no destino. O
-plugin não contorna permissões do Discord.
+Cada pessoa gera uma requisição separada, em sequência, com rechecagem da
+call de origem, espera em `429` (uma nova tentativa) e parada em `403`.
+Exige `MOVE_MEMBERS` e conexão no destino; nada contorna permissões.
 
 ## Copiar warn
 
-- Nos **três pontinhos do perfil** e no **menu de pressionar-e-segurar de
-  uma mensagem**, a opção **Copiar warn** copia `s!warn <id>` do autor da
-  mensagem (nunca o id da mensagem) e mostra um toast de confirmação.
+Três pontinhos do perfil ou menu de pressionar-e-segurar da mensagem →
+**Copiar warn** copia `s!warn <id do autor>` com toast de confirmação.
 
-## Configurações
+## Tickets
 
-Valenced → Call Tools. As preferências persistem no `jsonStorage` do
-plugin (arquivo no armazenamento dele) e continuam ao fechar e reabrir o
-Discord:
+Em Configurações → Call Tools: ative, informe o ID do servidor, carregue
+as categorias, escolha a categoria, ajuste a duração (4–15 s). Canais
+criados depois da ativação nessa categoria geram alerta clicável com
+dedupe; canais antigos e de outras categorias são ignorados.
 
-- Gravar áudio remoto; gravar microfone local (desligado por padrão);
-  incluir sons que não são vozes; confirmar antes de gravar.
-- Separar participantes: exibido como **não suportado** (captura mixada) —
-  o toggle fica desabilitado com o motivo, sem fingir efeito.
-- Exibir avatares; mostrar atividade de fala.
-- Participantes excluídos: vale apenas com faixas separadas (não suportado
-  na captura mixada).
+## Configurações e diagnóstico
 
-## Diagnóstico
+Preferências no `jsonStorage` oficial (persistem entre aberturas):
+captura remota, observação do microfone local, sons não-vocais, avatares,
+atividade de fala, confirmação antes de gravar e o monitoramento de
+tickets. "Separar participantes" aparece **não suportado** com o motivo.
 
-A seção **Diagnóstico** nas configurações mostra dados reais: versão,
-estado JS, estado Kotlin (ping nativo), hook de captura, estado do
-gravador, amostras/formato do capturador, hooks registrados, componentes
-encontrados e erros recentes, com botões para verificar de novo e **copiar
-o diagnóstico**.
+O diagnóstico mostra versão JS/Kotlin, estado do capturador (hooks de
+sink/addSink/write/read), bytes por rota, trilhas inventariadas, pico/RMS,
+chunks descartados, hooks/componentes encontrados e erros — com copiar
+diagnóstico. Números fictícios: nenhum.
 
 ## Desenvolvimento
 
-Requisitos: Node >= 22, Bun, JDK 25, Android SDK com `platforms;android-36` e
+Requisitos: Node >= 22, Bun, JDK 25, Android SDK `platforms;android-36` +
 `build-tools;36.0.0`, Kotlin 2.4.10.
 
 ```powershell
-bun install                 # NÃO use npm: ele remove os .d.ts do @valenced/types
+bun install                  # NÃO use npm: ele remove os .d.ts do @valenced/types
 npm run typecheck
-npm run test:ts             # testes puros de player e movimentação
-npm run build:js            # bundle JS via @valenced/plugin-cli
-./scripts/test-native.ps1   # testes JVM do gravador (WAV, fila, filtro)
-./scripts/build-native.ps1  # compila o Kotlin, roda d8 -> plugin.jar
-node scripts/package.mjs    # ZIP do release + index.json (sha256/size)
+npm run test:ts              # timeline/presença/tickets/movimentação (puros)
+npm run lint
+npm run build:js             # bundle via @valenced/plugin-cli
+./scripts/test-native.ps1    # testes JVM de timeline/gaps
+./scripts/build-native.ps1   # kotlinc + d8 -> plugin.jar (DEX)
+node scripts/package.mjs     # ZIP 0.2.2 + index.json (sha256/size)
 ```
 
-O workflow em `.github/workflows/build.yml` reproduz tudo isso no GitHub
-Actions. O diretório `plugins/call-tools/native-api/` guarda a API do
-Valenced apenas como classpath de compilação (compile-only); as classes
-não vão para o `plugin.jar`. Relatórios: `docs/AUDIT.md`,
+O workflow `.github/workflows/build.yml` reproduz isso no GitHub Actions.
+A API do Valenced em `plugins/call-tools/native-api/` é classpath
+compile-only (não vai para o DEX). Relatórios: `docs/AUDIT-0.2.2.md`,
 `docs/TEST-REPORT.md`, `docs/LIMITATIONS.md`.
 
-## Estrutura do repositório
+## Estrutura
 
-- `index.json` — índice do importador de repositórios do Valenced.
+- `index.json` — índice do importador de repositórios.
 - `plugins/call-tools/` — manifesto híbrido (`dist.script` +
-  `dist.android`), fontes JS (`js/`) e Kotlin (`src/main/kotlin/`).
-- `releases/` — ZIPs instaláveis (`Call-Tools-Plugin-<versão>.zip` com
-  `manifest.json`, `index.js` e `plugin.jar`).
-- `scripts/` — build nativo/testes/pacote. `tests/` — testes TS e JVM.
+  `dist.android` → `dev.valenced.calltools.VoiceRecorderPlugin`), fontes
+  JS (`js/`) e Kotlin (`src/main/kotlin/`).
+- `releases/` — ZIPs instaláveis. `scripts/`, `tests/`, `docs/` — build,
+  testes e relatórios.

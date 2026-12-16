@@ -1,35 +1,46 @@
 import type { DiagnosticsSnapshot } from './pure/format'
-import type { PlayerParticipant, SpeakingEvent } from './pure/player'
+import type { ParticipantRecord, SpeakingEventInput } from './pure/timeline'
 
 export const PLUGIN_ID = 'dev.valenced.call-tools'
 
 export interface Settings {
-	recordRemoteAudio: boolean
-	/** Local microphone mixed into the same WAV. Off by default. */
-	recordMicrophone: boolean
-	/** Capture non-voice AudioTrack output (music, notifications, soundboard). */
+	/** Capture remote call audio (WebRTC decoded sinks preferred, AudioTrack fallback). */
+	captureCallAudio: boolean
+	/** Observe the microphone input Discord already opened (no second AudioRecord). */
+	captureLocalMic: boolean
+	/** Include non-voice playback sounds in the AudioTrack fallback capture. */
 	includeNonVoiceSounds: boolean
 	/**
-	 * Per-participant tracks. The AudioTrack tap is mixed, so this stays
-	 * unsupported; the setting is persisted to record the user's intent.
+	 * Per-participant tracks. Sinks stay separate by observed identity, but a
+	 * sink identity is not a Discord user id, so user-level separation stays
+	 * unsupported; the setting records intent only.
 	 */
 	separateParticipants: boolean
 	showAvatars: boolean
 	showSpeakingActivity: boolean
 	confirmBeforeRecord: boolean
-	/** Retained only for separate-track mode; unused with mixed capture. */
+	/** Retained only for separate-track mode; unused with sink/AudioTrack capture. */
 	excludedParticipantIds: string[]
+	// Ticket notifications
+	ticketNotificationsEnabled: boolean
+	ticketGuildId: string
+	ticketCategoryId: string
+	ticketNotificationDurationSec: number
 }
 
 export const DefaultSettings: Settings = {
-	recordRemoteAudio: true,
-	recordMicrophone: false,
+	captureCallAudio: true,
+	captureLocalMic: true,
 	includeNonVoiceSounds: false,
 	separateParticipants: false,
 	showAvatars: true,
 	showSpeakingActivity: true,
 	confirmBeforeRecord: true,
 	excludedParticipantIds: [],
+	ticketNotificationsEnabled: false,
+	ticketGuildId: '',
+	ticketCategoryId: '',
+	ticketNotificationDurationSec: 8,
 }
 
 let currentSettings: Settings = { ...DefaultSettings }
@@ -40,6 +51,24 @@ export function getSettings(): Settings {
 
 export function setSettings(partial: Partial<Settings>) {
 	currentSettings = { ...currentSettings, ...partial }
+}
+
+/** Maps pre-0.2.2 stored keys onto the current settings shape. */
+export function migrateSettings(
+	stored: Record<string, unknown>,
+): Partial<Settings> {
+	const migrated: Partial<Settings> = {}
+	if (typeof stored.captureCallAudio === 'boolean') {
+		migrated.captureCallAudio = stored.captureCallAudio
+	} else if (typeof stored.recordRemoteAudio === 'boolean') {
+		migrated.captureCallAudio = stored.recordRemoteAudio
+	}
+	if (typeof stored.captureLocalMic === 'boolean') {
+		migrated.captureLocalMic = stored.captureLocalMic
+	} else if (typeof stored.recordMicrophone === 'boolean') {
+		migrated.captureLocalMic = stored.recordMicrophone
+	}
+	return migrated
 }
 
 // ---------------------------------------------------------------------------
@@ -136,7 +165,7 @@ export function addDiagnosticError(area: string, error: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// Recorder UI state
+// Recorder UI / session state
 // ---------------------------------------------------------------------------
 
 export type RecorderUiState =
@@ -146,33 +175,78 @@ export type RecorderUiState =
 	| 'recording'
 	| 'stopping'
 	| 'saved'
+	| 'partial'
 	| 'error'
-
-export interface NativeStopResult {
-	sessionId: string
-	directory: string
-	wavPath: string
-	sampleRate: number
-	channels: number
-	dataBytes: number
-	samplesPerChannel: number
-	durationMs: number
-	acceptedFrames: number
-	droppedFrames: number
-	droppedFormatFrames: number
-	maxAmplitude: number
-	silent: boolean
-	error: string | null
-}
 
 export interface RecorderSessionInfo {
 	sessionId: string
-	directory: string
-	wavPath: string
 	channelId: string
-	startedAtMs: number
-	participants: PlayerParticipant[]
-	events: SpeakingEvent[]
+	startedAtWallMs: number
+	/** Native elapsedRealtimeNanos at session start; the single sync clock base. */
+	startedElapsedNanos: number
+	/** JS performance.now() calibrated against the native clock. */
+	jsPerfAtStartMs: number
+	nativeOffsetMs: number
+	participants: ParticipantRecord[]
+	events: SpeakingEventInput[]
+}
+
+export interface NativeStopResult {
+	saved?: boolean
+	fileName?: string
+	uri?: string
+	location?: string
+	capturedBytes?: number
+	primaryTrackCapturedBytes?: number
+	microphoneCapturedBytes?: number
+	droppedChunks?: number
+	incompatibleFormatChunks?: number
+	hasAudio?: boolean
+	remoteTrackCount?: number
+	remoteCapturedBytes?: number
+	webRtcCapturedBytes?: number
+	webRtcTrackCount?: number
+	webRtcAddSinkHooks?: number
+	webRtcSinkMethodHooks?: number
+	webRtcDiscoveryError?: string
+	webRtcSourceStats?: Array<Record<string, unknown>>
+	trackInventory?: Array<Record<string, unknown>>
+	hasVideo?: boolean
+	hasRemoteCallAudio?: boolean
+	hasLocalVoice?: boolean
+	remoteAudioSignal?: Array<Record<string, unknown>>
+	localAudioSignal?: Record<string, unknown>
+	videoFileName?: string
+	videoUri?: string
+	videoBytes?: number
+	videoError?: string
+	error?: string | null
+	[key: string]: unknown
+}
+
+export interface NativeStatus {
+	recording?: boolean
+	hookedMethods?: number
+	hookFailures?: number
+	webRtcAddSinkHooks?: number
+	webRtcSinkMethodHooks?: number
+	webRtcDiscoveryError?: string
+	webRtcCapturedBytes?: number
+	microphoneReadHooks?: number
+	microphoneReadHookFailures?: number
+	captureLocalMic?: boolean
+	capturedBytes?: number
+	primaryTrackCapturedBytes?: number
+	additionalTrackCapturedBytes?: Record<string, number>
+	microphoneCapturedBytes?: number
+	droppedChunks?: number
+	microphoneDroppedChunks?: number
+	trackInventory?: Array<Record<string, unknown>>
+	webRtcTrackInventory?: Array<Record<string, unknown>>
+	voiceCommunicationTrackCount?: number
+	unknownUsageTrackCount?: number
+	hasApplicationContext?: boolean
+	[key: string]: unknown
 }
 
 export interface RecorderUi {
@@ -210,73 +284,51 @@ export function setRecorderUi(patch: Partial<RecorderUi>) {
 	}
 }
 
-/** Records a speaking transition; ignored when the value did not change. */
-export function recordSpeakingEvent(userId: string, speaking: boolean) {
+/** Records a speaking transition on the session timeline; ignores repeats. */
+export function recordSpeakingEvent(
+	userId: string,
+	speaking: boolean,
+	atMs: number,
+) {
 	const session = recorderUi.session
 	if (!session || recorderUi.state !== 'recording') return
 	const last = [...session.events].reverse().find(e => e.userId === userId)
 	if (last && last.speaking === speaking) return
-	session.events.push({
-		userId,
-		atMs: Date.now() - session.startedAtMs,
-		speaking,
-	})
+	session.events.push({ userId, atMs, speaking })
 }
 
 // ---------------------------------------------------------------------------
-// Native bridge contract
+// Native bridge contract (recording.* methods registered by the Kotlin side)
 // ---------------------------------------------------------------------------
 
 declare module '@valenced/modules/native' {
 	export interface NativeMethods {
-		'dev.valenced.call-tools.ping': [
-			[],
+		'dev.valenced.call-tools.recording.clock': [[], number]
+		'dev.valenced.call-tools.recording.start': [
+			[
+				includeNonVoiceSounds: boolean,
+				captureCallAudio: boolean,
+				captureLocalMic: boolean,
+			],
 			{
-				ok: boolean
-				version: string
-				captureHook: string
-				recorderState: string
-				micPermission: boolean
+				started?: boolean
+				startedAt?: number
+				startedElapsedRealtimeNanos?: number
+				hookedMethods?: number
+				hookFailures?: number
+				webRtcAddSinkHooks?: number
+				webRtcSinkMethodHooks?: number
+				webRtcDiscoveryError?: string
+				microphoneReadHooks?: number
+				captureLocalMic?: boolean
+				status?: string
+				[key: string]: unknown
 			},
 		]
-		'dev.valenced.call-tools.recorder.start': [
-			[includeNonVoiceSounds: boolean, recordMicrophone: boolean],
-			{
-				error: string | null
-				state: string
-				sessionId?: string
-				directory?: string
-				wavPath?: string
-				captureHook?: string
-				micPermission?: boolean
-			},
+		'dev.valenced.call-tools.recording.stop': [
+			[metadataJson: string],
+			NativeStopResult,
 		]
-		'dev.valenced.call-tools.recorder.stop': [[], NativeStopResult]
-		'dev.valenced.call-tools.recorder.status': [
-			[],
-			{
-				state: string
-				acceptedFrames: number
-				droppedFrames: number
-				droppedFormatFrames: number
-				samplesPerChannel: number
-				sampleRate: number
-				channels: number
-				maxAmplitude: number
-				sessionId: string
-				wavPath: string
-				directory: string
-				captureHook: string
-				micPermission: boolean
-			},
-		]
-		'dev.valenced.call-tools.recorder.share': [
-			[path: string],
-			{ ok: boolean; error: string | null },
-		]
-		'dev.valenced.call-tools.recorder.openAppSettings': [
-			[],
-			{ ok: boolean; error: string | null },
-		]
+		'dev.valenced.call-tools.recording.status': [[], NativeStatus]
 	}
 }

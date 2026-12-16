@@ -2,13 +2,12 @@ import Page from '@valenced/components/Page'
 import { Design } from '@valenced/discord/design'
 import { callNativeMethod } from '@valenced/modules/native'
 import { useEffect, useState } from 'react'
-import { Pressable, ScrollView, Text, View } from 'react-native'
-import { copyText, toast } from './discord'
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native'
+import { copyText, getGuildCategories, getGuildName, toast } from './discord'
 import { buildDiagnosticsText } from './pure/format'
 import {
 	addDiagnosticError,
 	DefaultSettings,
-	diagnostics,
 	getDiagnosticsSnapshot,
 	PLUGIN_ID,
 	subscribeDiagnostics,
@@ -31,6 +30,8 @@ function formatVersion(api: Props['api']): string {
 	return version?.label ? `${nums}-${version.label}` : nums
 }
 
+const DURATIONS = [4, 8, 12, 15]
+
 export default function SettingsComponent({
 	api: { jsonStorage, plugin },
 }: Props) {
@@ -39,39 +40,35 @@ export default function SettingsComponent({
 		getDiagnosticsSnapshot(),
 	)
 	const [refreshing, setRefreshing] = useState(false)
+	const [guildIdInput, setGuildIdInput] = useState(stored.ticketGuildId ?? '')
+	const [categories, setCategories] = useState<
+		Array<{ id: string; name: string }>
+	>([])
+	const [loadingCategories, setLoadingCategories] = useState(false)
 
 	useEffect(() => subscribeDiagnostics(setSnapshot), [])
 
 	const pingNative = async () => {
 		setRefreshing(true)
 		try {
-			const ping = await callNativeMethod(`${PLUGIN_ID}.ping`, [])
+			const status = await callNativeMethod(
+				`${PLUGIN_ID}.recording.status`,
+				[],
+			)
 			updateDiagnostics({
-				kotlinState: ping.ok
-					? `ok (API ${ping.version})`
-					: 'native respondeu sem ok',
-				captureHook: ping.captureHook,
+				kotlinState: 'ok (recording.status)',
+				captureHook: `webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} audiotrack=${status.hookedMethods ?? 0} micRead=${status.microphoneReadHooks ?? 0}`,
+				recorderState: status.recording ? 'recording' : 'idle',
+				recorderSamples: String(status.capturedBytes ?? 0),
+				recorderFormat:
+					status.webRtcTrackInventory?.length ||
+					status.trackInventory?.length
+						? `${(status.webRtcTrackInventory?.length ?? 0) + (status.trackInventory?.length ?? 0)} trilha(s) inventariada(s)`
+						: 'unknown',
 				version: formatVersion({ plugin } as Props['api']),
 			})
-			try {
-				const status = await callNativeMethod(
-					`${PLUGIN_ID}.recorder.status`,
-					[],
-				)
-				updateDiagnostics({
-					recorderState: status.state,
-					recorderSamples: String(status.samplesPerChannel),
-					recorderFormat:
-						status.sampleRate > 0
-							? `${status.sampleRate} Hz · ${status.channels} canal(is)`
-							: 'unknown',
-					captureHook: status.captureHook ?? diagnostics.captureHook,
-				})
-			} catch (error) {
-				addDiagnosticError('Status do gravador', error)
-			}
 		} catch (error) {
-			const entry = addDiagnosticError('Kotlin (ping)', error)
+			const entry = addDiagnosticError('Kotlin (status)', error)
 			updateDiagnostics({ kotlinState: `unavailable: ${entry}` })
 		} finally {
 			setRefreshing(false)
@@ -97,7 +94,34 @@ export default function SettingsComponent({
 	const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
 		jsonStorage.set({ [key]: value } as Partial<Settings>)
 
+	const loadCategories = async () => {
+		const guildId = guildIdInput.trim()
+		if (!/^\d{5,25}$/.test(guildId)) {
+			toast('Informe um ID de servidor válido.', 'critical')
+			return
+		}
+		setLoadingCategories(true)
+		try {
+			setCategories(await getGuildCategories(guildId))
+		} catch (error) {
+			addDiagnosticError('Categorias do servidor', error)
+			toast('Não foi possível carregar as categorias.', 'critical')
+		} finally {
+			setLoadingCategories(false)
+		}
+	}
+
+	const cycleDuration = () => {
+		const current = stored.ticketNotificationDurationSec ?? 8
+		const index = DURATIONS.findIndex(d => d >= current)
+		const next = DURATIONS[(Math.max(index, 0) + 1) % DURATIONS.length]
+		void set('ticketNotificationDurationSec', next)
+	}
+
 	const excludedCount = stored.excludedParticipantIds?.length ?? 0
+	const guildName = stored.ticketGuildId
+		? getGuildName(stored.ticketGuildId)
+		: undefined
 
 	return (
 		<Page>
@@ -105,24 +129,24 @@ export default function SettingsComponent({
 				<Stack spacing={24}>
 					<TableRowGroup title="Gravação de chamada">
 						<TableSwitchRow
-							label="Gravar áudio remoto"
-							subLabel="Captura o áudio decodificado da call (faixa mixada)"
-							value={stored.recordRemoteAudio}
+							label="Capturar áudio remoto"
+							subLabel="Decodificado do WebRTC (sink) com fallback na saída de áudio"
+							value={stored.captureCallAudio}
 							onValueChange={value =>
-								void set('recordRemoteAudio', value)
+								void set('captureCallAudio', value)
 							}
 						/>
 						<TableSwitchRow
-							label="Gravar microfone local"
-							subLabel="Mistura seu microfone no mesmo WAV. Exige permissão de microfone"
-							value={stored.recordMicrophone}
+							label="Observar microfone local"
+							subLabel="Captura da entrada já aberta pelo Discord, sem segundo gravador"
+							value={stored.captureLocalMic}
 							onValueChange={value =>
-								void set('recordMicrophone', value)
+								void set('captureLocalMic', value)
 							}
 						/>
 						<TableSwitchRow
 							label="Incluir sons que não são vozes"
-							subLabel="Inclui música, notificações e soundboard além da voz"
+							subLabel="Inclui música, notificações e soundboard no fallback de saída"
 							value={stored.includeNonVoiceSounds}
 							onValueChange={value =>
 								void set('includeNonVoiceSounds', value)
@@ -130,7 +154,7 @@ export default function SettingsComponent({
 						/>
 						<TableSwitchRow
 							label="Separar participantes"
-							subLabel="Não suportado: o ponto de captura entrega a mistura dos participantes"
+							subLabel="Não suportado: sink não é um ID de usuário; faixas ficam por sink/trilha"
 							value={false}
 							disabled
 							onValueChange={() => {}}
@@ -148,7 +172,7 @@ export default function SettingsComponent({
 					<TableRowGroup title="Participantes e player">
 						<TableSwitchRow
 							label="Exibir avatares"
-							subLabel="Avatares na seleção, no gravador e no player HTML"
+							subLabel="Avatares na seleção inline, no gravador e no player HTML"
 							value={stored.showAvatars}
 							onValueChange={value =>
 								void set('showAvatars', value)
@@ -167,8 +191,92 @@ export default function SettingsComponent({
 							subLabel={
 								excludedCount
 									? `${excludedCount} na lista (válido apenas com faixas separadas)`
-									: 'Nenhum. Vale apenas com faixas separadas, não suportado na captura mixada'
+									: 'Nenhum. Vale apenas com faixas separadas (não suportado)'
 							}
+						/>
+					</TableRowGroup>
+
+					<TableRowGroup title="Notificações de tickets">
+						<TableSwitchRow
+							label="Notificar novos tickets"
+							subLabel="Avisa quando um canal for criado na categoria monitorada"
+							value={stored.ticketNotificationsEnabled}
+							onValueChange={value =>
+								void set('ticketNotificationsEnabled', value)
+							}
+						/>
+						<TableRow
+							label="Servidor monitorado"
+							subLabel={
+								stored.ticketGuildId
+									? `${guildName ?? 'Servidor'} (${stored.ticketGuildId})`
+									: 'Nenhum servidor configurado'
+							}
+						/>
+						<View
+							style={{
+								paddingHorizontal: 16,
+								paddingBottom: 8,
+								gap: 8,
+							}}
+						>
+							<TextInput
+								value={guildIdInput}
+								onChangeText={value => {
+									setGuildIdInput(value)
+									void set('ticketGuildId', value.trim())
+								}}
+								placeholder="ID do servidor"
+								keyboardType="number-pad"
+								style={{
+									backgroundColor: '#1e1f22',
+									color: '#f2f3f5',
+									borderRadius: 8,
+									paddingHorizontal: 12,
+									paddingVertical: 10,
+								}}
+							/>
+							<Pressable
+								accessibilityRole="button"
+								onPress={() => void loadCategories()}
+								style={{
+									minHeight: 40,
+									borderRadius: 10,
+									alignItems: 'center',
+									justifyContent: 'center',
+									backgroundColor: '#41444b',
+								}}
+							>
+								<Text
+									style={{
+										color: '#f2f3f5',
+										fontWeight: '700' as const,
+									}}
+								>
+									{loadingCategories
+										? 'Carregando...'
+										: 'Carregar categorias'}
+								</Text>
+							</Pressable>
+						</View>
+						{categories.map(category => (
+							<TableRow
+								key={category.id}
+								label={category.name}
+								subLabel={
+									stored.ticketCategoryId === category.id
+										? 'Categoria selecionada'
+										: 'Toque para monitorar esta categoria'
+								}
+								onPress={() =>
+									void set('ticketCategoryId', category.id)
+								}
+							/>
+						))}
+						<TableRow
+							label="Duração da notificação"
+							subLabel={`${stored.ticketNotificationDurationSec ?? 8} segundos (toque para alterar)`}
+							onPress={cycleDuration}
 						/>
 					</TableRowGroup>
 

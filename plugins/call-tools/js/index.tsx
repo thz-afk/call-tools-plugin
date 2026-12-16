@@ -8,8 +8,21 @@ import { callNativeMethod } from '@valenced/modules/native'
 import { after, instead } from '@valenced/patcher'
 import { lookupGeneratedIconComponent } from '@valenced/utils/discord'
 import { cloneElement, createElement } from 'react'
-import { channelGuildId, copyWarn, isVoiceChannelType } from './discord'
-import { openMoveSheet } from './move-sheets'
+import { Pressable, View } from 'react-native'
+import {
+	channelGuildId,
+	copyWarn,
+	getCurrentUserId,
+	isVoiceChannelType,
+} from './discord'
+import {
+	activateInlineMove,
+	chooseInlineDestination,
+	getInlineMoveState,
+	InlineMoveToolbar,
+	toggleInlineParticipant,
+	useInlineMove,
+} from './inline-move'
 import { insertRecButton } from './recorder'
 import SettingsComponent from './settings'
 import {
@@ -17,10 +30,12 @@ import {
 	DefaultSettings,
 	markComponent,
 	markHook,
+	migrateSettings,
 	PLUGIN_ID,
 	setSettings,
 	updateDiagnostics,
 } from './shared'
+import { installTicketNotifications } from './tickets'
 import type { PluginApi } from '@valenced/plugins/types'
 import type { FC, ReactElement, ReactNode } from 'react'
 import type { ControlButtonDescriptor } from './recorder'
@@ -139,10 +154,14 @@ function patchChannelLongPress(onError: (error: unknown) => void): () => void {
 										}
 										onPress={() => {
 											closeSheet(onClose)
-											openMoveSheet(
-												String(channel.id),
-												channelGuildId(channel),
-											)
+											activateInlineMove({
+												id: String(channel.id),
+												name: String(
+													channel.name ?? channel.id,
+												),
+												guildId:
+													channelGuildId(channel),
+											})
 										}}
 									/>
 								</ActionSheetRow.Group>
@@ -417,6 +436,205 @@ function patchVoiceControls(onError: (error: unknown) => void): () => void {
 }
 
 // ---------------------------------------------------------------------------
+// Inline move selection on Discord's own rows (no extra window)
+// ---------------------------------------------------------------------------
+
+function InlineParticipantRow({
+	userId,
+	children,
+}: {
+	userId: string
+	children: ReactNode
+}) {
+	const move = useInlineMove()
+	const selected = move.selected.has(userId)
+	return (
+		<View style={{ position: 'relative' }}>
+			{children}
+			<Pressable
+				accessibilityRole="checkbox"
+				accessibilityState={{ checked: selected }}
+				onPress={() => toggleInlineParticipant(userId)}
+				style={{
+					position: 'absolute',
+					left: 0,
+					right: 0,
+					top: 0,
+					bottom: 0,
+				}}
+			/>
+			<View
+				style={{
+					position: 'absolute',
+					right: 8,
+					top: 8,
+					width: 24,
+					height: 24,
+					borderRadius: 12,
+					borderWidth: 2,
+					borderColor: selected ? '#57f287' : '#aeb4bd',
+					backgroundColor: selected ? '#248a55' : '#3c424c',
+					alignItems: 'center',
+					justifyContent: 'center',
+				}}
+			>
+				{selected ? (
+					<View
+						style={{
+							width: 10,
+							height: 10,
+							borderRadius: 5,
+							backgroundColor: '#ffffff',
+						}}
+					/>
+				) : null}
+			</View>
+		</View>
+	)
+}
+
+function patchVoiceUserRow(onError: (error: unknown) => void): () => void {
+	let unpatch: (() => void) | undefined
+	const unsubscribe = getModuleWithImportedPath<Record<string, unknown>>(
+		// modules/guild_sidebar/native/VoiceUser.tsx (default: VoiceUserConnected)
+		'modules/guild_sidebar/native/VoiceUser.tsx',
+		module => {
+			markHook('VoiceUser row', 'found')
+			markComponent('VoiceUser')
+			try {
+				unpatch = instead(
+					module as Record<'default', (...args: any[]) => any>,
+					'default',
+					(args, Original) => {
+						const tree = Reflect.apply(Original, undefined, args)
+						try {
+							const [{ channel, user }] = args as [
+								{ channel: AnyRecord; user: AnyRecord },
+							]
+							const move = getInlineMoveState()
+							if (
+								!move.active ||
+								move.stage !== 'members' ||
+								!user?.id
+							)
+								return tree
+							if (String(channel?.id) !== move.sourceId)
+								return tree
+							if (String(user.id) === getCurrentUserId())
+								return tree
+							return (
+								<InlineParticipantRow userId={String(user.id)}>
+									{tree as ReactNode}
+								</InlineParticipantRow>
+							)
+						} catch (error) {
+							onError(error)
+							return tree
+						}
+					},
+				)
+			} catch (error) {
+				onError(error)
+			}
+		},
+	)
+	return () => {
+		unsubscribe?.()
+		unpatch?.()
+	}
+}
+
+function InlineChannelWrapper({
+	channel,
+	children,
+}: {
+	channel: AnyRecord
+	children: ReactNode
+}) {
+	const move = useInlineMove()
+	const channelId = String(channel?.id ?? '')
+	const isSource = move.active && channelId === move.sourceId
+	const isDestinationStage =
+		move.active &&
+		(move.stage === 'destination' || move.stage === 'confirm') &&
+		isVoiceChannelType(channel?.type) &&
+		channelId !== move.sourceId
+	const isChosen = move.destination?.id === channelId
+	return (
+		<View style={{ position: 'relative' }}>
+			{children}
+			{isSource ? <InlineMoveToolbar /> : null}
+			{isDestinationStage ? (
+				<Pressable
+					accessibilityRole="button"
+					accessibilityLabel={`Mover para ${String(channel?.name ?? '')}`}
+					onPress={() =>
+						chooseInlineDestination({
+							id: channelId,
+							name: String(channel?.name ?? channelId),
+						})
+					}
+					style={{
+						position: 'absolute',
+						left: 0,
+						right: 0,
+						top: 0,
+						bottom: 0,
+						borderWidth: isChosen ? 2 : 0,
+						borderColor: '#57f287',
+						borderRadius: 8,
+					}}
+				/>
+			) : null}
+		</View>
+	)
+}
+
+function patchChannelItemRow(onError: (error: unknown) => void): () => void {
+	let unpatch: (() => void) | undefined
+	const unsubscribe = getModuleWithImportedPath<Record<string, unknown>>(
+		// modules/main_tabs_v2/native/shared_components/guild_channels/ChannelItem.tsx
+		'modules/main_tabs_v2/native/shared_components/guild_channels/ChannelItem.tsx',
+		module => {
+			markHook('renderChannelItem', 'found')
+			markComponent('renderChannelItem')
+			try {
+				unpatch = instead(
+					module as Record<
+						'renderChannelItem',
+						(...args: any[]) => any
+					>,
+					'renderChannelItem',
+					(args, Original) => {
+						const tree = Reflect.apply(Original, undefined, args)
+						try {
+							const [{ channel }] = args as [
+								{ channel: AnyRecord },
+							]
+							if (!channel?.id) return tree
+							return (
+								<InlineChannelWrapper channel={channel}>
+									{tree as ReactNode}
+								</InlineChannelWrapper>
+							)
+						} catch (error) {
+							onError(error)
+							return tree
+						}
+					},
+				)
+			} catch (error) {
+				onError(error)
+			}
+		},
+	)
+	return () => {
+		unsubscribe?.()
+		unpatch?.()
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Plugin entry
 // ---------------------------------------------------------------------------
 
@@ -434,7 +652,12 @@ export default plugin<{ jsonStorage: Settings }>({
 			} catch {}
 		}
 
-		setSettings({ ...DefaultSettings, ...(jsonStorage.cache ?? {}) })
+		const stored = (jsonStorage.cache ?? {}) as Record<string, unknown>
+		setSettings({
+			...DefaultSettings,
+			...migrateSettings(stored),
+			...(stored as Partial<Settings>),
+		})
 		const unsubscribeStorage = jsonStorage.subscribe(update => {
 			setSettings(update as Partial<Settings>)
 		})
@@ -449,18 +672,21 @@ export default plugin<{ jsonStorage: Settings }>({
 
 		const pingNative = async () => {
 			try {
-				const ping = await callNativeMethod(`${PLUGIN_ID}.ping`, [])
+				const status = await callNativeMethod(
+					`${PLUGIN_ID}.recording.status`,
+					[],
+				)
 				updateDiagnostics({
-					kotlinState: ping.ok
-						? `ok (API ${ping.version})`
-						: 'native respondeu sem ok',
-					captureHook: ping.captureHook,
+					kotlinState: 'ok (recording.status)',
+					captureHook: `webrtc onData=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} audiotrack=${status.hookedMethods ?? 0} micRead=${status.microphoneReadHooks ?? 0}`,
+					recorderState: status.recording ? 'recording' : 'idle',
+					recorderSamples: String(status.capturedBytes ?? 0),
 				})
-				markHook('native.ping', 'ok')
+				markHook('native.status', 'ok')
 			} catch (error) {
-				const entry = addDiagnosticError('Kotlin (ping)', error)
+				const entry = addDiagnosticError('Kotlin (status)', error)
 				updateDiagnostics({ kotlinState: `unavailable: ${entry}` })
-				markHook('native.ping', 'failed')
+				markHook('native.status', 'failed')
 			}
 		}
 		void pingNative()
@@ -471,10 +697,15 @@ export default plugin<{ jsonStorage: Settings }>({
 			patchMessageLongPress(onError),
 			patchProfileOverflow(onError),
 			patchVoiceControls(onError),
+			patchVoiceUserRow(onError),
+			patchChannelItemRow(onError),
+			installTicketNotifications(),
 		)
 	},
 	stop(api: PluginApi<{ jsonStorage: Settings }>) {
-		void callNativeMethod(`${PLUGIN_ID}.recorder.stop`, []).catch(() => {})
+		void callNativeMethod(`${PLUGIN_ID}.recording.stop`, ['{}']).catch(
+			() => {},
+		)
 		updateDiagnostics({ jsState: 'stopped' })
 		api.plugin.requireReload()
 	},

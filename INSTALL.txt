@@ -1,4 +1,4 @@
-CALL TOOLS — INSTALAÇÃO PELO VALENCED
+CALL TOOLS 0.2.2 — INSTALAÇÃO PELO VALENCED
 
 1) Abra o Valenced.
 2) Vá em Configurações > Plugins > Repositórios.
@@ -7,24 +7,27 @@ CALL TOOLS — INSTALAÇÃO PELO VALENCED
    https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/index.json
 
 4) Atualize o repositório.
-5) Procure "Call Tools" e instale.
+5) Procure "Call Tools" (0.2.2) e instale/atualize.
 6) Ative o plugin. Se o Valenced pedir para recarregar o Discord, confirme.
 
 USO RÁPIDO
 
 - Gravar: entre numa call e pressione REC na barra de controles.
-  STOP finaliza e salva o WAV. Em Configurações > Call Tools há
-  "Exportar player" (arquivo HTML com avatares e eventos de fala).
-- Mover pessoas: pressione e segure um canal de voz > Mover participantes >
-  marque as pessoas > Escolher destino > Mover um por um.
+  STOP exporta WAV/MP4 para Downloads/Valenced Calls (ZIP com
+  session.json e player HTML). Avise quem está na call antes de gravar.
+- Mover pessoas: pressione e segure um canal de voz > Mover participantes.
+  Toque nas linhas dos participantes para marcar, Escolher destino, toque
+  na linha do canal de destino e confirme Mover um por um.
 - Copiar warn: três pontinhos do perfil ou menu de pressionar-e-segurar de
   uma mensagem > Copiar warn. Copia "s!warn ID_DO_AUTOR".
+- Tickets: em Configurações > Call Tools, ative as notificações, informe
+  o servidor, carregue e escolha a categoria monitorada.
 
 OBSERVAÇÕES
 
-- A gravação é mixada (todos numa faixa só) e pode falhar se o Discord
-  mudar a rota de áudio; o Diagnóstico nas configurações mostra o estado
-  real do capturador.
-- Não grave sem o consentimento de quem está na call.
-- Mover participantes exige as permissões MOVE_MEMBERS e de conexão no
-  destino.
+- A captura remota prefere o áudio decodificado do WebRTC; sem ele, o
+  fallback é a saída de áudio (mixada). Sink não é ID de usuário:
+  separação por participante não é suportada.
+- Sem áudio remoto audível, a exportação sai como parcial/erro — o
+  Diagnóstico nas configurações mostra hooks, bytes e trilhas reais.
+- Mover participantes exige MOVE_MEMBERS e conexão no destino.

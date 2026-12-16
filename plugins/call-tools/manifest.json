@@ -2,9 +2,9 @@
 	"format": 1,
 	"id": "dev.valenced.call-tools",
 	"name": "Call Tools",
-	"description": "Gravação de chamada com exportação WAV e player HTML, movimentação sequencial de participantes entre calls e Copiar warn.",
+	"description": "Gravador híbrido de chamadas com MP4 sincronizado, movimentação inline, alertas de tickets e Copiar warn.",
 	"author": "thz-afk (https://github.com/thz-afk \"GitHub\")",
-	"version": "0.2.0",
+	"version": "0.2.2",
 	"dependencies": {
 		"valenced.api": {
 			"version": ">=1 <2"
@@ -17,7 +17,7 @@
 		"script": "index.js",
 		"android": {
 			"path": "plugin.jar",
-			"class": "dev.valenced.calltools.CallToolsPlugin"
+			"class": "dev.valenced.calltools.VoiceRecorderPlugin"
 		}
 	}
 }

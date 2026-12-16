@@ -1,19 +1,21 @@
 import { ActionSheetActionCreators } from '@valenced/discord/actions'
 import { Design } from '@valenced/discord/design'
-import { callNativeMethod } from '@valenced/modules/native'
-import { writeFile } from '@valenced/modules/native/fs'
-import { useEffect, useState } from 'react'
-import { Image, Pressable, ScrollView, Text, View } from 'react-native'
 import {
+	callNativeMethod,
+	callNativeMethodSync,
+} from '@valenced/modules/native'
+import { useEffect, useState } from 'react'
+import { Pressable, ScrollView, Text, View } from 'react-native'
+import {
+	copyText,
 	findUseIsSpeaking,
 	getChannelRecord,
-	getCurrentUserId,
 	getVoiceParticipants,
 	safeStore,
 	toast,
 } from './discord'
 import { formatDuration } from './pure/format'
-import { buildPlayerHtml } from './pure/player'
+import { PresenceTracker, speakingIntervalsArray } from './pure/timeline'
 import {
 	addDiagnosticError,
 	diagnostics,
@@ -25,11 +27,15 @@ import {
 	subscribeRecorderUi,
 	updateDiagnostics,
 } from './shared'
-import type { PlayerParticipant } from './pure/player'
-import type { NativeStopResult } from './shared'
+import type { ParticipantInfo } from './pure/timeline'
+import type { NativeStatus, NativeStopResult } from './shared'
 
 const RECORDER_SHEET_KEY = 'call-tools-recorder'
 const REC_BUTTON_KEY = 'connected-rec'
+const CLOCK = `${PLUGIN_ID}.recording.clock`
+const START = `${PLUGIN_ID}.recording.start`
+const STOP = `${PLUGIN_ID}.recording.stop`
+const STATUS = `${PLUGIN_ID}.recording.status`
 
 const styles = {
 	container: { paddingHorizontal: 16, paddingBottom: 16 },
@@ -66,7 +72,6 @@ const styles = {
 	cancelButton: { backgroundColor: '#41444b' },
 	primaryButton: { backgroundColor: '#248a55' },
 	recordButton: { backgroundColor: '#da373c' },
-	disabledButton: { opacity: 0.45 },
 	cancelText: {
 		color: '#f2f3f5',
 		fontSize: 13,
@@ -132,200 +137,66 @@ export function currentVoiceChannelId(): string | undefined {
 	return undefined
 }
 
-function snapshotParticipants(channelId: string): PlayerParticipant[] {
+function perfNow(): number {
+	return typeof globalThis.performance?.now === 'function'
+		? globalThis.performance.now()
+		: Date.now()
+}
+
+/** Milliseconds on the recording timeline (native monotonic clock calibrated to JS perf). */
+export function timelineMs(): number {
+	const session = recorderUi.session
+	if (!session) return 0
+	return Math.max(
+		0,
+		perfNow() +
+			session.nativeOffsetMs -
+			session.startedElapsedNanos / 1_000_000,
+	)
+}
+
+function participantsNow(channelId: string): ParticipantInfo[] {
 	const channel = getChannelRecord(channelId)
 	if (!channel) return []
-	const settings = getSettings()
-	const all = getVoiceParticipants(channel, settings.showAvatars)
-	// The remote mix never contains your own microphone unless mic capture is on.
-	if (settings.recordMicrophone) return all
-	const selfId = getCurrentUserId()
-	return selfId ? all.filter(p => p.id !== selfId) : all
+	return getVoiceParticipants(channel, getSettings().showAvatars).map(p => ({
+		userId: p.id,
+		username: p.username,
+		displayName: p.name,
+	}))
 }
 
-export async function startRecording(channelId: string): Promise<boolean> {
-	const settings = getSettings()
-	if (!settings.recordRemoteAudio && !settings.recordMicrophone) {
-		setRecorderUi({
-			state: 'error',
-			detail: 'Gravação desativada nas configurações do Call Tools.',
-		})
-		toast('Ative a gravação nas configurações do Call Tools.', 'critical')
-		return false
-	}
-	setRecorderUi({
-		state: 'preparing',
-		detail: 'Preparando o capturador...',
-		result: null,
-	})
-	try {
-		const result = await callNativeMethod(`${PLUGIN_ID}.recorder.start`, [
-			settings.includeNonVoiceSounds,
-			settings.recordMicrophone,
-		])
-		if (result.captureHook)
-			updateDiagnostics({ captureHook: result.captureHook })
-		if (result.error === 'mic_permission_required') {
-			setRecorderUi({
-				state: 'permission',
-				detail: 'A permissão de microfone é necessária para gravar o áudio local.',
-			})
-			return false
-		}
-		if (result.error) {
-			setRecorderUi({ state: 'error', detail: result.error })
-			addDiagnosticError('Gravador', result.error)
-			return false
-		}
-		setRecorderUi({
-			state: 'recording',
-			detail: '',
-			session: {
-				sessionId: result.sessionId ?? '',
-				directory: result.directory ?? '',
-				wavPath: result.wavPath ?? '',
-				channelId,
-				startedAtMs: Date.now(),
-				participants: snapshotParticipants(channelId),
-				events: [],
-			},
-		})
-		toast('Gravação iniciada.', 'success')
-		return true
-	} catch (error) {
-		const entry = addDiagnosticError('Gravador (start)', error)
-		updateDiagnostics({ kotlinState: `unavailable: ${entry}` })
-		setRecorderUi({
-			state: 'error',
-			detail: 'Capturador nativo indisponível. Instale o componente Android do plugin.',
-		})
-		return false
-	}
-}
+// ---------------------------------------------------------------------------
+// Presence/speaking tracking (single poll started with the recording)
+// ---------------------------------------------------------------------------
 
-export async function stopRecording(): Promise<NativeStopResult | null> {
-	setRecorderUi({ state: 'stopping', detail: 'Finalizando o arquivo...' })
-	try {
-		const result: NativeStopResult = await callNativeMethod(
-			`${PLUGIN_ID}.recorder.stop`,
-			[],
-		)
-		updateDiagnostics({
-			recorderSamples: String(result.samplesPerChannel),
-			recorderFormat: `${result.sampleRate} Hz · ${result.channels} canal(is)`,
-			kotlinState: `ok (${result.sessionId})`,
-		})
-		if (result.silent || result.error) {
-			setRecorderUi({
-				state: 'error',
-				detail:
-					result.error ?? 'Nenhuma amostra não-zero foi capturada.',
-				result,
-			})
-			toast(
-				'Gravação encerrada com problema: áudio silencioso ou vazio.',
-				'critical',
+let tracker: PresenceTracker | null = null
+let presenceTimer: ReturnType<typeof setInterval> | undefined
+
+function startPresencePoll(channelId: string) {
+	stopPresencePoll()
+	const timer = setInterval(() => {
+		const session = recorderUi.session
+		if (!session || recorderUi.state !== 'recording' || !tracker) return
+		try {
+			const changed = tracker.syncPresent(
+				participantsNow(channelId),
+				timelineMs(),
 			)
-			return result
+			if (changed) {
+				setRecorderUi({
+					session: { ...session, participants: tracker.list() },
+				})
+			}
+		} catch (error) {
+			addDiagnosticError('Presença na call', error)
 		}
-		setRecorderUi({ state: 'saved', detail: '', result })
-		toast(
-			`Gravação salva (${formatDuration(result.durationMs)}).`,
-			'success',
-		)
-		return result
-	} catch (error) {
-		addDiagnosticError('Gravador (stop)', error)
-		setRecorderUi({
-			state: 'error',
-			detail: 'Falha ao finalizar a gravação.',
-		})
-		return null
-	}
+	}, 2000)
+	presenceTimer = timer
 }
 
-export async function exportPlayerHtml(): Promise<void> {
-	const { session, result } = recorderUi
-	if (!session || !result?.directory) {
-		toast('Nenhuma gravação finalizada para exportar.', 'critical')
-		return
-	}
-	try {
-		const html = buildPlayerHtml({
-			title: `Call Tools — ${new Date(session.startedAtMs).toLocaleString('pt-BR')}`,
-			wavFileName: 'call.wav',
-			durationMs: result.durationMs,
-			sampleRate: result.sampleRate,
-			channels: result.channels,
-			mixed: true,
-			participants: session.participants,
-			events: session.events,
-		})
-		await writeFile(`${result.directory}/call-tools-player.html`, html)
-		await writeFile(
-			`${result.directory}/events.json`,
-			JSON.stringify(
-				{
-					sessionId: result.sessionId,
-					exportedAtMs: Date.now(),
-					durationMs: result.durationMs,
-					sampleRate: result.sampleRate,
-					channels: result.channels,
-					participants: session.participants,
-					events: session.events,
-				},
-				null,
-				2,
-			),
-		)
-		toast(`Player exportado para ${result.directory}`, 'success')
-	} catch (error) {
-		addDiagnosticError('Exportar player', error)
-		toast('Não foi possível escrever o player HTML.', 'critical')
-	}
-}
-
-export async function shareRecording(): Promise<void> {
-	const { result } = recorderUi
-	if (!result?.wavPath) {
-		toast('Nenhuma gravação finalizada para compartilhar.', 'critical')
-		return
-	}
-	try {
-		const outcome = await callNativeMethod(`${PLUGIN_ID}.recorder.share`, [
-			result.wavPath,
-		])
-		if (!outcome.ok) {
-			toast(
-				`Não foi possível compartilhar: ${outcome.error ?? 'erro desconhecido'}`,
-				'critical',
-			)
-			addDiagnosticError(
-				'Compartilhar WAV',
-				outcome.error ?? 'share failed',
-			)
-		}
-	} catch (error) {
-		addDiagnosticError('Compartilhar WAV', error)
-		toast('Não foi possível compartilhar o WAV.', 'critical')
-	}
-}
-
-export async function openAppSettingsForMic(): Promise<void> {
-	try {
-		await callNativeMethod(`${PLUGIN_ID}.recorder.openAppSettings`, [])
-	} catch (error) {
-		addDiagnosticError('Permissão do microfone', error)
-		toast('Não foi possível abrir as configurações do app.', 'critical')
-	}
-}
-
-export function openRecorderSheet(channelId: string) {
-	ActionSheetActionCreators.openLazy(
-		Promise.resolve({ default: RecorderSheet }),
-		RECORDER_SHEET_KEY,
-		{ channelId, sheetKey: RECORDER_SHEET_KEY },
-	)
+function stopPresencePoll() {
+	if (presenceTimer) clearInterval(presenceTimer)
+	presenceTimer = undefined
 }
 
 type UseIsSpeakingFn = (options: { userId: string }) => boolean
@@ -339,7 +210,7 @@ function SpeakingProbe({
 }) {
 	const speaking = hookFn({ userId })
 	useEffect(() => {
-		recordSpeakingEvent(userId, Boolean(speaking))
+		recordSpeakingEvent(userId, Boolean(speaking), timelineMs())
 	}, [userId, speaking])
 	return null
 }
@@ -367,6 +238,203 @@ function useSpeakingHookAvailable(): boolean {
 	}, [available])
 	return available
 }
+
+// ---------------------------------------------------------------------------
+// Native start/stop
+// ---------------------------------------------------------------------------
+
+function summarizeStatus(status: NativeStatus): string {
+	const webrtcBytes = Number(status.webRtcCapturedBytes ?? 0)
+	return [
+		`webrtc onData hooks=${status.webRtcSinkMethodHooks ?? 0} addSink=${status.webRtcAddSinkHooks ?? 0} bytes=${webrtcBytes}`,
+		`audiotrack hooks=${status.hookedMethods ?? 0} micRead hooks=${status.microphoneReadHooks ?? 0}`,
+		status.webRtcDiscoveryError
+			? `webrtc: ${status.webRtcDiscoveryError}`
+			: '',
+	]
+		.filter(Boolean)
+		.join(' | ')
+}
+
+export async function startRecording(channelId: string): Promise<boolean> {
+	const settings = getSettings()
+	if (!settings.captureCallAudio && !settings.captureLocalMic) {
+		setRecorderUi({
+			state: 'error',
+			detail: 'Captura de áudio desativada nas configurações do Call Tools.',
+		})
+		toast('Ative a captura de áudio nas configurações.', 'critical')
+		return false
+	}
+	setRecorderUi({
+		state: 'preparing',
+		detail: 'Preparando o capturador...',
+		result: null,
+	})
+	try {
+		// Calibrate JS performance.now() against the native monotonic clock.
+		const before = perfNow()
+		const clockNanos = Number(callNativeMethodSync(CLOCK, []))
+		const after = perfNow()
+		if (!Number.isFinite(clockNanos) || clockNanos <= 0) {
+			throw new Error('O relógio monotônico nativo não respondeu.')
+		}
+		const nativeOffsetMs = clockNanos / 1_000_000 - (before + after) / 2
+		const jsPerfAtStartMs = (before + after) / 2
+
+		const started = await callNativeMethod(START, [
+			settings.includeNonVoiceSounds,
+			settings.captureCallAudio,
+			settings.captureLocalMic,
+		])
+		const remoteHooks =
+			Number(started.hookedMethods ?? 0) +
+			Number(started.webRtcSinkMethodHooks ?? 0)
+		const localHooks = settings.captureLocalMic
+			? Number(started.microphoneReadHooks ?? 0)
+			: 0
+		if (!started.started || remoteHooks + localHooks < 1) {
+			throw new Error(
+				'Nenhum callback de captura conectado (onData do WebRTC, AudioTrack.write ou AudioRecord.read). Verifique o diagnóstico.',
+			)
+		}
+
+		tracker = new PresenceTracker()
+		const infos = participantsNow(channelId)
+		tracker.seed(infos)
+		setRecorderUi({
+			state: 'recording',
+			detail: '',
+			session: {
+				sessionId: '',
+				channelId,
+				startedAtWallMs: Date.now(),
+				startedElapsedNanos: Number(
+					started.startedElapsedRealtimeNanos ?? clockNanos,
+				),
+				jsPerfAtStartMs,
+				nativeOffsetMs,
+				participants: tracker.list(),
+				events: [],
+			},
+		})
+		startPresencePoll(channelId)
+		updateDiagnostics({
+			kotlinState: 'ok (recording.start)',
+			captureHook: summarizeStatus(started as NativeStatus),
+		})
+		toast('Gravação iniciada.', 'success')
+		return true
+	} catch (error) {
+		const entry = addDiagnosticError('Gravador (start)', error)
+		updateDiagnostics({ kotlinState: `unavailable: ${entry}` })
+		setRecorderUi({
+			state: 'error',
+			detail: 'Não foi possível iniciar o capturador nativo. Veja o diagnóstico.',
+		})
+		return false
+	}
+}
+
+export async function stopRecording(): Promise<NativeStopResult | null> {
+	const session = recorderUi.session
+	setRecorderUi({ state: 'stopping', detail: 'Finalizando WAV/MP4...' })
+	stopPresencePoll()
+	try {
+		const durationMs = Math.round(timelineMs())
+		const participants = tracker?.list() ?? session?.participants ?? []
+		const intervals = speakingIntervalsArray(
+			session?.events ?? [],
+			durationMs,
+		)
+		const participantEvents = participants.flatMap(p =>
+			p.presenceIntervals.flatMap(interval => [
+				{ userId: p.userId, event: 'join', atMs: interval.startMs },
+				...(interval.endMs !== null
+					? [
+							{
+								userId: p.userId,
+								event: 'leave',
+								atMs: interval.endMs,
+							},
+						]
+					: []),
+			]),
+		)
+		const metadata = {
+			startedAt: session?.startedAtWallMs ?? Date.now(),
+			clock: {
+				source: 'Android SystemClock.elapsedRealtimeNanos',
+				startedElapsedRealtimeMs:
+					(session?.startedElapsedNanos ?? 0) / 1_000_000,
+				jsToNativeOffsetMs: session?.nativeOffsetMs ?? 0,
+			},
+			participants,
+			participantEvents,
+			speakingIntervals: intervals,
+			capture: {
+				track: 'decoded_webrtc_sink_pre_mixer_preferred; audiotrack_write_fallback',
+				captureCallAudio: getSettings().captureCallAudio,
+				captureLocalMic: getSettings().captureLocalMic,
+				includeNonVoiceAudio: getSettings().includeNonVoiceSounds,
+			},
+		}
+		const result: NativeStopResult = await callNativeMethod(STOP, [
+			JSON.stringify(metadata),
+		])
+		updateDiagnostics({
+			recorderSamples: String(
+				result.remoteCapturedBytes ?? result.capturedBytes ?? 0,
+			),
+			recorderFormat: `${result.remoteTrackCount ?? 0} faixa(s) remota(s)`,
+			captureHook: `hasVideo=${result.hasVideo === true} remote=${result.hasRemoteCallAudio === true} bytes=${result.remoteCapturedBytes ?? 0}`,
+			kotlinState: `ok (${result.fileName ?? 'export'})`,
+		})
+		tracker = null
+		if (result.hasRemoteCallAudio) {
+			setRecorderUi({ state: 'saved', detail: '', result })
+			toast(
+				'Gravação exportada para Downloads/Valenced Calls.',
+				'success',
+			)
+		} else if (result.hasLocalVoice) {
+			setRecorderUi({
+				state: 'partial',
+				detail: 'Voz local capturada, mas nenhuma faixa remota audível foi confirmada. Isto não é uma gravação completa da call.',
+				result,
+			})
+			toast('Gravação parcial: voz remota não confirmada.', 'critical')
+		} else {
+			setRecorderUi({
+				state: 'error',
+				detail: 'Nenhum áudio audível foi capturado. Bytes sem sinal não contam como gravação de call.',
+				result,
+			})
+			toast('Gravação encerrada sem áudio audível.', 'critical')
+		}
+		return result
+	} catch (error) {
+		addDiagnosticError('Gravador (stop)', error)
+		setRecorderUi({
+			state: 'error',
+			detail: 'Falha ao finalizar a gravação.',
+		})
+		tracker = null
+		return null
+	}
+}
+
+export function openRecorderSheet(channelId: string) {
+	ActionSheetActionCreators.openLazy(
+		Promise.resolve({ default: RecorderSheet }),
+		RECORDER_SHEET_KEY,
+		{ channelId, sheetKey: RECORDER_SHEET_KEY },
+	)
+}
+
+// ---------------------------------------------------------------------------
+// REC button (inserted into Discord's real voice controls)
+// ---------------------------------------------------------------------------
 
 export interface ControlButtonDescriptor {
 	type?: string
@@ -447,6 +515,7 @@ export function RecButton({
 	descriptor: ControlButtonDescriptor
 }) {
 	useRecorderUiTick()
+	const canProbe = useSpeakingHookAvailable()
 	const [nowMs, setNowMs] = useState(Date.now())
 	const recording =
 		recorderUi.state === 'recording' || recorderUi.state === 'stopping'
@@ -481,70 +550,88 @@ export function RecButton({
 		descriptor.width && descriptor.width > 0 ? descriptor.width : 48
 	const height =
 		descriptor.height && descriptor.height > 0 ? descriptor.height : 48
-	const elapsed =
-		recording && recorderUi.session
-			? nowMs - recorderUi.session.startedAtMs
-			: 0
+	const elapsed = recording ? timelineMs() : 0
+	void nowMs
 
 	return (
-		<Pressable
-			accessibilityRole="button"
-			accessibilityLabel={recording ? 'Parar gravação' : 'Gravar chamada'}
-			onPress={onPress}
-			style={{
-				position: 'absolute',
-				left: descriptor.x ?? 0,
-				top: descriptor.y ?? 0,
-				width,
-				height,
-				alignItems: 'center',
-				justifyContent: 'center',
-			}}
-		>
-			{recording ? (
-				<>
-					<View
-						style={{
-							width: 16,
-							height: 16,
-							borderRadius: 3,
-							backgroundColor: '#da373c',
-						}}
-					/>
-					<Text
-						style={{
-							color: '#f2f3f5',
-							fontSize: 9,
-							fontWeight: '700' as const,
-						}}
-					>
-						{formatDuration(elapsed)}
-					</Text>
-				</>
-			) : (
-				<>
-					<View
-						style={{
-							width: 14,
-							height: 14,
-							borderRadius: 7,
-							backgroundColor: '#da373c',
-						}}
-					/>
-					<Text
-						style={{
-							color: '#f2f3f5',
-							fontSize: 10,
-							fontWeight: '800' as const,
-						}}
-					>
-						REC
-					</Text>
-				</>
-			)}
-		</Pressable>
+		<>
+			<Pressable
+				accessibilityRole="button"
+				accessibilityLabel={
+					recording ? 'Parar gravação' : 'Gravar chamada'
+				}
+				onPress={onPress}
+				style={{
+					position: 'absolute',
+					left: descriptor.x ?? 0,
+					top: descriptor.y ?? 0,
+					width,
+					height,
+					alignItems: 'center',
+					justifyContent: 'center',
+				}}
+			>
+				{recording ? (
+					<>
+						<View
+							style={{
+								width: 16,
+								height: 16,
+								borderRadius: 3,
+								backgroundColor: '#da373c',
+							}}
+						/>
+						<Text
+							style={{
+								color: '#f2f3f5',
+								fontSize: 9,
+								fontWeight: '700' as const,
+							}}
+						>
+							{formatDuration(elapsed)}
+						</Text>
+					</>
+				) : (
+					<>
+						<View
+							style={{
+								width: 14,
+								height: 14,
+								borderRadius: 7,
+								backgroundColor: '#da373c',
+							}}
+						/>
+						<Text
+							style={{
+								color: '#f2f3f5',
+								fontSize: 10,
+								fontWeight: '800' as const,
+							}}
+						>
+							REC
+						</Text>
+					</>
+				)}
+			</Pressable>
+			{canProbe && recording && recorderUi.session
+				? recorderUi.session.participants.map(person => {
+						const hookFn = findUseIsSpeaking()
+						return hookFn ? (
+							<SpeakingProbe
+								key={person.userId}
+								userId={person.userId}
+								hookFn={hookFn}
+							/>
+						) : null
+					})
+				: null}
+		</>
 	)
 }
+
+// ---------------------------------------------------------------------------
+// Recorder sheet
+// ---------------------------------------------------------------------------
 
 export interface RecorderSheetProps {
 	channelId: string
@@ -554,11 +641,8 @@ export interface RecorderSheetProps {
 export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 	useRecorderUiTick()
 	const settings = getSettings()
-	const canProbe = useSpeakingHookAvailable()
-	const [previewParticipants, setPreviewParticipants] = useState<
-		PlayerParticipant[]
-	>([])
-	const [nativeStatus, setNativeStatus] = useState<string>('')
+	const [preview, setPreview] = useState<ParticipantInfo[]>([])
+	const [nativeLine, setNativeLine] = useState('')
 	const [speakingNow, setSpeakingNow] = useState<Record<string, boolean>>({})
 
 	const state = recorderUi.state
@@ -568,58 +652,36 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 	useEffect(() => {
 		if (state !== 'idle') return
 		try {
-			setPreviewParticipants(snapshotParticipants(channelId))
+			setPreview(participantsNow(channelId))
 		} catch {}
 	}, [channelId, state])
 
-	// Live speaking dots inside the sheet come from the recorded events log.
 	useEffect(() => {
 		if (state !== 'recording' || !session) return
-		const timer = setInterval(() => {
+		const tick = () => {
 			const next: Record<string, boolean> = {}
 			for (const event of [...session.events].reverse()) {
 				if (!(event.userId in next)) next[event.userId] = event.speaking
 			}
 			setSpeakingNow(next)
-		}, 400)
+		}
+		tick()
+		const timer = setInterval(tick, 400)
 		return () => clearInterval(timer)
 	}, [state, session])
 
-	// Refresh participants and native counters while recording.
+	// Native counters line while recording (real bytes/hooks, no decoration).
 	useEffect(() => {
-		if (state !== 'recording' || !session) return
+		if (state !== 'recording') return
 		let cancelled = false
 		const poll = async () => {
 			try {
-				const status = await callNativeMethod(
-					`${PLUGIN_ID}.recorder.status`,
-					[],
-				)
+				const status = await callNativeMethod(STATUS, [])
 				if (cancelled) return
-				setNativeStatus(
-					`${status.samplesPerChannel} amostras · amplitude máx ${status.maxAmplitude} · descartados ${status.droppedFrames}`,
+				setNativeLine(
+					`remoto ${status.webRtcCapturedBytes ?? 0} B (webrtc) · saída ${status.capturedBytes ?? 0} B · mic ${status.microphoneCapturedBytes ?? 0} B · descartados ${status.droppedChunks ?? 0}`,
 				)
-				updateDiagnostics({
-					recorderSamples: String(status.samplesPerChannel),
-					recorderFormat: `${status.sampleRate} Hz · ${status.channels} canal(is)`,
-					captureHook: status.captureHook,
-				})
-			} catch {}
-			try {
-				const fresh = snapshotParticipants(session.channelId)
-				if (!fresh.length || cancelled) return
-				const merged = new Map(session.participants.map(p => [p.id, p]))
-				for (const person of fresh) {
-					if (!merged.has(person.id)) merged.set(person.id, person)
-				}
-				if (merged.size !== session.participants.length) {
-					setRecorderUi({
-						session: {
-							...session,
-							participants: [...merged.values()],
-						},
-					})
-				}
+				updateDiagnostics({ captureHook: summarizeStatus(status) })
 			} catch {}
 		}
 		void poll()
@@ -628,22 +690,32 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 			cancelled = true
 			clearInterval(timer)
 		}
-	}, [state, session])
+	}, [state])
 
 	const close = () => ActionSheetActionCreators.hideActionSheet(sheetKey)
-	const participants =
-		state === 'recording' || state === 'saved' || state === 'error'
-			? (session?.participants ?? [])
-			: previewParticipants
+	const participants = session?.participants ?? preview
 
 	const title =
 		state === 'recording'
-			? `Gravando ${formatDuration(Date.now() - (session?.startedAtMs ?? Date.now()))}`
+			? `Gravando ${formatDuration(timelineMs())}`
 			: state === 'saved'
-				? 'Gravação salva'
-				: state === 'error'
-					? 'Gravação com problema'
-					: 'Gravar chamada'
+				? 'Gravação exportada'
+				: state === 'partial'
+					? 'Gravação parcial'
+					: state === 'error'
+						? 'Gravação com problema'
+						: 'Gravar chamada'
+
+	const copyLocation = async () => {
+		const text = result?.location ?? result?.uri ?? ''
+		if (!text) return
+		try {
+			await copyText(text)
+			toast('Localização copiada.', 'success')
+		} catch (error) {
+			addDiagnosticError('Copiar localização', error)
+		}
+	}
 
 	return (
 		<Design.ActionSheet>
@@ -651,48 +723,41 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 				<Text style={styles.title}>{title}</Text>
 				{state === 'recording' ? (
 					<Text style={styles.subtitle}>
-						Captura mixada do áudio remoto
-						{settings.recordMicrophone ? ' + microfone' : ''}.
-						{nativeStatus ? ` ${nativeStatus}` : ''}
+						Áudio remoto (WebRTC decodificado quando disponível;
+						saída como fallback) e microfone observado do Discord.
+						{nativeLine ? `\n${nativeLine}` : ''}
 					</Text>
 				) : null}
 				{state === 'preparing' ? (
 					<Text style={styles.hint}>Preparando o capturador...</Text>
 				) : null}
 				{state === 'stopping' ? (
-					<Text style={styles.hint}>Finalizando o arquivo...</Text>
+					<Text style={styles.hint}>Finalizando WAV/MP4...</Text>
 				) : null}
-				{state === 'permission' ? (
-					<>
-						<Text style={styles.errorText}>
-							{recorderUi.detail}
-						</Text>
-						<Text style={styles.hint}>
-							Abra as configurações do app, permita o microfone e
-							inicie a gravação de novo.
-						</Text>
-					</>
-				) : null}
-				{state === 'error' ? (
-					<Text style={styles.errorText}>{recorderUi.detail}</Text>
+				{state === 'error' || state === 'partial' ? (
+					<Text
+						style={
+							state === 'partial' ? styles.hint : styles.errorText
+						}
+					>
+						{recorderUi.detail}
+					</Text>
 				) : null}
 				{state === 'idle' ? (
 					<Text style={styles.subtitle}>
-						Áudio remoto da call, sem usar o microfone
-						{settings.recordMicrophone
-							? ' (microfone local incluído)'
-							: ''}
-						. A reprodução continua normal durante a gravação.
+						Grava as vozes remotas da call e observa seu microfone
+						já aberto pelo Discord, sem abrir um segundo gravador.
+						Avise as pessoas da call antes de gravar.
 					</Text>
 				) : null}
 
 				{settings.showSpeakingActivity && participants.length ? (
 					<ScrollView style={{ maxHeight: 220 }}>
 						{participants.map(person => {
-							const speaking = speakingNow[person.id] === true
+							const speaking = speakingNow[person.userId] === true
 							return (
 								<View
-									key={person.id}
+									key={person.userId}
 									style={styles.participantRow}
 								>
 									<View
@@ -702,23 +767,15 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 												: styles.idleDot
 										}
 									/>
-									{settings.showAvatars &&
-									person.avatarUrl ? (
-										<Image
-											source={{ uri: person.avatarUrl }}
-											style={styles.avatar}
-										/>
-									) : (
-										<View style={styles.avatarFallback}>
-											<Text style={styles.avatarText}>
-												{person.name
-													.slice(0, 1)
-													.toUpperCase()}
-											</Text>
-										</View>
-									)}
+									<View style={styles.avatarFallback}>
+										<Text style={styles.avatarText}>
+											{person.displayName
+												.slice(0, 1)
+												.toUpperCase()}
+										</Text>
+									</View>
 									<Text style={styles.name}>
-										{person.name}
+										{person.displayName}
 									</Text>
 								</View>
 							)
@@ -726,23 +783,16 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 					</ScrollView>
 				) : null}
 
-				{state === 'saved' && result ? (
+				{result && (state === 'saved' || state === 'partial') ? (
 					<Text style={styles.hint}>
-						{formatDuration(result.durationMs)} ·{' '}
-						{result.sampleRate} Hz · {result.channels} canal(is) ·{' '}
-						{result.samplesPerChannel} amostras
-						{result.droppedFrames > 0
-							? ` · ${result.droppedFrames} chunks descartados`
-							: ''}
-						{'\n'}
-						{result.wavPath}
-					</Text>
-				) : null}
-				{state === 'error' && result?.wavPath ? (
-					<Text style={styles.hint}>
-						Arquivo gerado, mas a captura não é válida como sucesso:
-						{'\n'}
-						{result.wavPath}
+						{result.fileName ?? ''}
+						{result.hasVideo
+							? `\nMP4: ${result.videoFileName ?? ''} (${result.videoBytes ?? 0} bytes)`
+							: result.videoError
+								? `\nMP4 não gerado: ${result.videoError}`
+								: ''}
+						{`\nRemoto: ${result.remoteCapturedBytes ?? 0} bytes · local: ${result.microphoneCapturedBytes ?? 0} bytes · descartados: ${result.droppedChunks ?? 0}`}
+						{`\n${result.location ?? result.uri ?? ''}`}
 					</Text>
 				) : null}
 
@@ -765,7 +815,6 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 							</Pressable>
 						</>
 					) : null}
-
 					{state === 'recording' ? (
 						<>
 							<Pressable
@@ -782,48 +831,25 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 							</Pressable>
 						</>
 					) : null}
-
-					{state === 'permission' ? (
+					{state === 'saved' || state === 'partial' ? (
 						<>
 							<Pressable
 								style={[styles.button, styles.cancelButton]}
-								onPress={close}
-							>
-								<Text style={styles.cancelText}>Fechar</Text>
-							</Pressable>
-							<Pressable
-								style={[styles.button, styles.primaryButton]}
-								onPress={() => void openAppSettingsForMic()}
-							>
-								<Text style={styles.primaryText}>
-									Abrir configurações
-								</Text>
-							</Pressable>
-						</>
-					) : null}
-
-					{state === 'saved' || (state === 'error' && result) ? (
-						<>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={() => void exportPlayerHtml()}
+								onPress={copyLocation}
 							>
 								<Text style={styles.cancelText}>
-									Exportar player
+									Copiar localização
 								</Text>
 							</Pressable>
 							<Pressable
 								style={[styles.button, styles.primaryButton]}
-								onPress={() => void shareRecording()}
+								onPress={close}
 							>
-								<Text style={styles.primaryText}>
-									Compartilhar WAV
-								</Text>
+								<Text style={styles.primaryText}>Fechar</Text>
 							</Pressable>
 						</>
 					) : null}
-
-					{state === 'error' && !result ? (
+					{state === 'error' ? (
 						<Pressable
 							style={[styles.button, styles.cancelButton]}
 							onPress={close}
@@ -831,34 +857,15 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 							<Text style={styles.cancelText}>Fechar</Text>
 						</Pressable>
 					) : null}
-
-					{state !== 'idle' &&
-					state !== 'recording' &&
-					state !== 'permission' &&
-					state !== 'saved' &&
-					!(state === 'error' && result) &&
-					state !== 'error' ? (
+					{state === 'preparing' || state === 'stopping' ? (
 						<Pressable
 							style={[styles.button, styles.cancelButton]}
 							onPress={close}
 						>
-							<Text style={styles.cancelText}>Fechar</Text>
+							<Text style={styles.cancelText}>Ocultar</Text>
 						</Pressable>
 					) : null}
 				</View>
-
-				{canProbe && state === 'recording' && session
-					? session.participants.map(person => {
-							const hookFn = findUseIsSpeaking()
-							return hookFn ? (
-								<SpeakingProbe
-									key={person.id}
-									userId={person.id}
-									hookFn={hookFn}
-								/>
-							) : null
-						})
-					: null}
 			</View>
 		</Design.ActionSheet>
 	)

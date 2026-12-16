@@ -21,6 +21,8 @@ export interface MoveDeps {
 export interface MoveOptions {
 	retryRateLimitedOnce?: boolean
 	stopOnForbidden?: boolean
+	/** Checked before each member; when true the rest of the batch is cancelled. */
+	isCancelled?: () => boolean
 }
 
 function errorStatus(error: unknown): number | undefined {
@@ -75,6 +77,18 @@ export async function moveMembersSequentially(
 
 	for (const userId of userIds) {
 		const done = results.length
+		if (options.isCancelled?.()) {
+			for (const restId of userIds.slice(done)) {
+				const cancelled: MoveAttemptResult = {
+					userId: restId,
+					ok: false,
+					message: 'Cancelado pelo usuário.',
+				}
+				results.push(cancelled)
+				deps.onProgress?.(cancelled, results.length, userIds.length)
+			}
+			break
+		}
 		const report = (result: MoveAttemptResult) => {
 			results.push(result)
 			deps.onProgress?.(result, results.length, userIds.length)
