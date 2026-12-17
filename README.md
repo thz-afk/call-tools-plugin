@@ -25,7 +25,7 @@ Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
 
 1. No Valenced, abra **Configurações → Plugins → Repositórios** e adicione:
 
-   `https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/index.json`
+   `https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/index.json`
 
 2. Atualize o repositório, procure **Call Tools** e instale/atualize.
 3. Ative o plugin. Se o Valenced pedir recarregamento, confirme.
@@ -121,5 +121,12 @@ compile-only (não vai para o DEX). Relatórios: `docs/AUDIT-0.2.2.md`,
 - `plugins/call-tools/` — manifesto híbrido (`dist.script` +
   `dist.android` → `dev.valenced.calltools.VoiceRecorderPlugin`), fontes
   JS (`js/`) e Kotlin (`src/main/kotlin/`).
-- `releases/` — ZIPs instaláveis. `scripts/`, `tests/`, `docs/` — build,
-  testes e relatórios.
+- `releases/` — ZIPs instaláveis. `scripts/`, `tests/` — build e testes.
+
+## Licença
+
+O código deste projeto está licenciado sob a [MIT License](LICENSE).
+A API/integração vendorizada em `plugins/call-tools/native-api/` possui licença
+separada em [`LICENSE.valenced`](plugins/call-tools/native-api/LICENSE.valenced)
+(GPL-3.0). Bibliotecas `.jar` na pasta `lib/` continuam sujeitas às licenças
+de seus respectivos autores.
