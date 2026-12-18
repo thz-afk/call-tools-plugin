@@ -260,6 +260,306 @@ function MemberRow({
 	)
 }
 
+function DestinationRow({
+	destination,
+	confirming,
+	effectiveGuildId,
+	chosenPeople,
+	sourceName,
+	canMove,
+	onSelect,
+	onBack,
+	onConfirm,
+}: {
+	destination: VoiceDestination
+	confirming: boolean
+	effectiveGuildId: string
+	chosenPeople: VoiceParticipantInfo[]
+	sourceName: string
+	canMove: boolean
+	onSelect: () => void
+	onBack: () => void
+	onConfirm: () => void
+}) {
+	const destinationRecord = getChannelRecord(destination.id)
+	const connectOk =
+		canWithPermission(PERMISSION_CONNECT, destinationRecord) === true &&
+		channelGuildId(destinationRecord) === effectiveGuildId
+	return (
+		<View>
+			<Pressable style={styles.row} onPress={() => onSelect()}>
+				<View style={{ flex: 1 }}>
+					<Text style={styles.name}>
+						{safeDisplayText(destination.name)}
+					</Text>
+					<Text style={styles.destMeta}>
+						{destination.type === 13
+							? 'Canal de palco'
+							: 'Canal de voz'}
+						{destination.userLimit > 0
+							? ` · limite de ${destination.userLimit}`
+							: ''}
+						{connectOk ? '' : ' · permissão CONNECT não confirmada'}
+					</Text>
+				</View>
+				<Text
+					style={{
+						color: '#949ba4',
+						fontSize: 18,
+					}}
+				>
+					›
+				</Text>
+			</Pressable>
+			{confirming ? (
+				<View
+					style={{
+						paddingHorizontal: 4,
+						paddingBottom: 10,
+					}}
+				>
+					<View style={styles.confirmCard}>
+						<Text style={styles.confirmEyebrow}>
+							Revisar movimentação
+						</Text>
+						<Text style={styles.confirmTitle}>
+							Mover {chosenPeople.length} participante(s)?
+						</Text>
+						<View style={styles.confirmRoute}>
+							<Text style={styles.confirmRouteLabel}>DE</Text>
+							<Text
+								style={styles.confirmRouteValue}
+								numberOfLines={1}
+							>
+								{safeDisplayText(sourceName)}
+							</Text>
+							<Text
+								style={[
+									styles.confirmRouteLabel,
+									{
+										marginTop: 8,
+									},
+								]}
+							>
+								PARA
+							</Text>
+							<Text
+								style={styles.confirmRouteValue}
+								numberOfLines={1}
+							>
+								{safeDisplayText(destination.name)}
+							</Text>
+						</View>
+						{chosenPeople.map(person => (
+							<View key={person.id} style={styles.confirmPerson}>
+								<Text
+									style={styles.confirmPersonName}
+									numberOfLines={1}
+								>
+									{safeDisplayText(person.name)}
+									{person.nameHasHiddenFormatting ? ' ⚠' : ''}
+									{' · @'}
+									{safeDisplayText(person.username)}
+								</Text>
+								<Text style={styles.confirmPersonId}>
+									ID {person.id}
+								</Text>
+							</View>
+						))}
+						<Text style={styles.confirmNotice}>
+							Os IDs identificam os destinatários; nomes podem
+							mudar. O Discord ainda valida as permissões no
+							servidor. A operação será feita um por um.
+						</Text>
+					</View>
+					<View style={styles.buttons}>
+						<Pressable
+							style={[styles.button, styles.cancelButton]}
+							onPress={() => onBack()}
+						>
+							<Text style={styles.cancelText}>Voltar</Text>
+						</Pressable>
+						<Pressable
+							style={[
+								styles.button,
+								styles.primaryButton,
+								!connectOk || !canMove
+									? styles.disabledButton
+									: null,
+							]}
+							disabled={!connectOk || !canMove}
+							onPress={() => onConfirm()}
+						>
+							<Text style={styles.primaryText}>
+								Confirmar movimentação
+							</Text>
+						</Pressable>
+					</View>
+				</View>
+			) : null}
+		</View>
+	)
+}
+
+function MembersScreen({
+	participants,
+	selected,
+	chosenCount,
+	movePermissionOk,
+	loadError,
+	sourceChannelId,
+	onToggle,
+	onClearSelection,
+	onChooseDestination,
+}: {
+	participants: VoiceParticipantInfo[]
+	selected: Set<string>
+	chosenCount: number
+	movePermissionOk: boolean
+	loadError: string | null
+	sourceChannelId: string
+	onToggle: (userId: string) => void
+	onClearSelection: () => void
+	onChooseDestination: () => void
+}) {
+	return (
+		<>
+			<Text style={styles.subtitle}>
+				{chosenCount} selecionado(s). A movimentação acontece um por um,
+				com verificação da call de origem antes de cada requisição.
+			</Text>
+			{!movePermissionOk ? (
+				<Text style={styles.errorText}>
+					A permissão MOVE_MEMBERS não pôde ser confirmada neste
+					canal; a movimentação ficará bloqueada.
+				</Text>
+			) : null}
+			{loadError ? (
+				<Text style={styles.errorText}>{loadError}</Text>
+			) : null}
+			<BottomSheetScrollView
+				style={{
+					flex: 1,
+				}}
+				contentContainerStyle={{ paddingBottom: 8 }}
+				keyboardShouldPersistTaps="handled"
+				showsVerticalScrollIndicator={true}
+			>
+				{participants.map(participant => (
+					<MemberRow
+						key={participant.id}
+						participant={participant}
+						selected={selected.has(participant.id)}
+						onToggle={() => onToggle(participant.id)}
+					/>
+				))}
+			</BottomSheetScrollView>
+			<SheetRecorderSection channelId={sourceChannelId} />
+			<View style={styles.buttons}>
+				<Pressable
+					style={[styles.button, styles.cancelButton]}
+					onPress={onClearSelection}
+				>
+					<Text style={styles.cancelText}>Cancelar seleção</Text>
+				</Pressable>
+				<Pressable
+					style={[
+						styles.button,
+						styles.primaryButton,
+						chosenCount === 0 || !movePermissionOk
+							? styles.disabledButton
+							: null,
+					]}
+					disabled={chosenCount === 0 || !movePermissionOk}
+					onPress={onChooseDestination}
+				>
+					<Text style={styles.primaryText}>Escolher destino</Text>
+				</Pressable>
+			</View>
+		</>
+	)
+}
+
+function DestinationsScreen({
+	destinations,
+	effectiveGuildId,
+	confirmDestination,
+	chosenPeople,
+	sourceName,
+	canMove,
+	loadingDestinations,
+	destinationsError,
+	onSelectDestination,
+	onClearConfirm,
+	onBackToMembers,
+	onClose,
+	onConfirmDestination,
+}: {
+	destinations: VoiceDestination[]
+	effectiveGuildId: string
+	confirmDestination: VoiceDestination | null
+	chosenPeople: VoiceParticipantInfo[]
+	sourceName: string
+	canMove: boolean
+	loadingDestinations: boolean
+	destinationsError: string | null
+	onSelectDestination: (destination: VoiceDestination) => void
+	onClearConfirm: () => void
+	onBackToMembers: () => void
+	onClose: () => void
+	onConfirmDestination: (destination: VoiceDestination) => void
+}) {
+	return (
+		<>
+			<Text style={styles.subtitle}>
+				Selecionados: {chosenPeople.length}. Escolha um destino para
+				revisar a operação.
+			</Text>
+			{loadingDestinations ? (
+				<Text style={styles.hint}>Carregando canais de voz...</Text>
+			) : null}
+			{destinationsError ? (
+				<Text style={styles.errorText}>{destinationsError}</Text>
+			) : null}
+			<BottomSheetScrollView
+				style={{ flex: 1 }}
+				contentContainerStyle={{ paddingBottom: 8 }}
+				keyboardShouldPersistTaps="handled"
+				showsVerticalScrollIndicator={true}
+			>
+				{destinations.map(destination => (
+					<DestinationRow
+						key={destination.id}
+						destination={destination}
+						confirming={confirmDestination?.id === destination.id}
+						effectiveGuildId={effectiveGuildId}
+						chosenPeople={chosenPeople}
+						sourceName={sourceName}
+						canMove={canMove}
+						onSelect={() => onSelectDestination(destination)}
+						onBack={onClearConfirm}
+						onConfirm={() => onConfirmDestination(destination)}
+					/>
+				))}
+			</BottomSheetScrollView>
+			<View style={styles.buttons}>
+				<Pressable
+					style={[styles.button, styles.cancelButton]}
+					onPress={onBackToMembers}
+				>
+					<Text style={styles.cancelText}>Voltar à seleção</Text>
+				</Pressable>
+				<Pressable
+					style={[styles.button, styles.cancelButton]}
+					onPress={onClose}
+				>
+					<Text style={styles.cancelText}>Fechar</Text>
+				</Pressable>
+			</View>
+		</>
+	)
+}
+
 export function MoveSheet({
 	sourceChannelId,
 	guildId,
@@ -543,335 +843,37 @@ export function MoveSheet({
 					</Pressable>
 				</View>
 				{screen === 'members' && (
-					<>
-						<Text style={styles.subtitle}>
-							{chosen.length} selecionado(s). A movimentação
-							acontece um por um, com verificação da call de
-							origem antes de cada requisição.
-						</Text>
-						{movePermission !== true ? (
-							<Text style={styles.errorText}>
-								A permissão MOVE_MEMBERS não pôde ser confirmada
-								neste canal; a movimentação ficará bloqueada.
-							</Text>
-						) : null}
-						{loadError ? (
-							<Text style={styles.errorText}>{loadError}</Text>
-						) : null}
-						<BottomSheetScrollView
-							style={{
-								flex: 1,
-							}}
-							contentContainerStyle={{ paddingBottom: 8 }}
-							keyboardShouldPersistTaps="handled"
-							showsVerticalScrollIndicator={true}
-						>
-							{participants.map(participant => (
-								<MemberRow
-									key={participant.id}
-									participant={participant}
-									selected={selected.has(participant.id)}
-									onToggle={() => toggle(participant.id)}
-								/>
-							))}
-						</BottomSheetScrollView>
-						<SheetRecorderSection channelId={sourceChannelId} />
-						<View style={styles.buttons}>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={() => setSelected(new Set())}
-							>
-								<Text style={styles.cancelText}>
-									Cancelar seleção
-								</Text>
-							</Pressable>
-							<Pressable
-								style={[
-									styles.button,
-									styles.primaryButton,
-									chosen.length === 0 ||
-									movePermission !== true
-										? styles.disabledButton
-										: null,
-								]}
-								disabled={
-									chosen.length === 0 ||
-									movePermission !== true
-								}
-								onPress={loadDestinations}
-							>
-								<Text style={styles.primaryText}>
-									Escolher destino
-								</Text>
-							</Pressable>
-						</View>
-					</>
+					<MembersScreen
+						participants={participants}
+						selected={selected}
+						chosenCount={chosen.length}
+						movePermissionOk={movePermission === true}
+						loadError={loadError}
+						sourceChannelId={sourceChannelId}
+						onToggle={toggle}
+						onClearSelection={() => setSelected(new Set())}
+						onChooseDestination={loadDestinations}
+					/>
 				)}
 
 				{screen === 'destinations' && (
-					<>
-						<Text style={styles.subtitle}>
-							Selecionados: {chosen.length}. Escolha um destino
-							para revisar a operação.
-						</Text>
-						{loadingDestinations ? (
-							<Text style={styles.hint}>
-								Carregando canais de voz...
-							</Text>
-						) : null}
-						{destinationsError ? (
-							<Text style={styles.errorText}>
-								{destinationsError}
-							</Text>
-						) : null}
-						<BottomSheetScrollView
-							style={{ flex: 1 }}
-							contentContainerStyle={{ paddingBottom: 8 }}
-							keyboardShouldPersistTaps="handled"
-							showsVerticalScrollIndicator={true}
-						>
-							{destinations.map(destination => {
-								const isConfirming =
-									confirmDestination?.id === destination.id
-								const destinationRecord = getChannelRecord(
-									destination.id,
-								)
-								const connectOk =
-									canWithPermission(
-										PERMISSION_CONNECT,
-										destinationRecord,
-									) === true &&
-									channelGuildId(destinationRecord) ===
-										effectiveGuildId
-								return (
-									<View key={destination.id}>
-										<Pressable
-											style={styles.row}
-											onPress={() =>
-												setConfirmDestination(
-													destination,
-												)
-											}
-										>
-											<View style={{ flex: 1 }}>
-												<Text style={styles.name}>
-													{safeDisplayText(
-														destination.name,
-													)}
-												</Text>
-												<Text style={styles.destMeta}>
-													{destination.type === 13
-														? 'Canal de palco'
-														: 'Canal de voz'}
-													{destination.userLimit > 0
-														? ` · limite de ${destination.userLimit}`
-														: ''}
-													{connectOk
-														? ''
-														: ' · permissão CONNECT não confirmada'}
-												</Text>
-											</View>
-											<Text
-												style={{
-													color: '#949ba4',
-													fontSize: 18,
-												}}
-											>
-												›
-											</Text>
-										</Pressable>
-										{isConfirming ? (
-											<View
-												style={{
-													paddingHorizontal: 4,
-													paddingBottom: 10,
-												}}
-											>
-												<View
-													style={styles.confirmCard}
-												>
-													<Text
-														style={
-															styles.confirmEyebrow
-														}
-													>
-														Revisar movimentação
-													</Text>
-													<Text
-														style={
-															styles.confirmTitle
-														}
-													>
-														Mover {chosen.length}{' '}
-														participante(s)?
-													</Text>
-													<View
-														style={
-															styles.confirmRoute
-														}
-													>
-														<Text
-															style={
-																styles.confirmRouteLabel
-															}
-														>
-															DE
-														</Text>
-														<Text
-															style={
-																styles.confirmRouteValue
-															}
-															numberOfLines={1}
-														>
-															{safeDisplayText(
-																sourceChannel?.name ??
-																	sourceChannelId,
-															)}
-														</Text>
-														<Text
-															style={[
-																styles.confirmRouteLabel,
-																{
-																	marginTop: 8,
-																},
-															]}
-														>
-															PARA
-														</Text>
-														<Text
-															style={
-																styles.confirmRouteValue
-															}
-															numberOfLines={1}
-														>
-															{safeDisplayText(
-																destination.name,
-															)}
-														</Text>
-													</View>
-													{chosen.map(person => (
-														<View
-															key={person.id}
-															style={
-																styles.confirmPerson
-															}
-														>
-															<Text
-																style={
-																	styles.confirmPersonName
-																}
-																numberOfLines={
-																	1
-																}
-															>
-																{safeDisplayText(
-																	person.name,
-																)}
-																{person.nameHasHiddenFormatting
-																	? ' ⚠'
-																	: ''}
-																{' · @'}
-																{safeDisplayText(
-																	person.username,
-																)}
-															</Text>
-															<Text
-																style={
-																	styles.confirmPersonId
-																}
-															>
-																ID {person.id}
-															</Text>
-														</View>
-													))}
-													<Text
-														style={
-															styles.confirmNotice
-														}
-													>
-														Os IDs identificam os
-														destinatários; nomes
-														podem mudar. O Discord
-														ainda valida as
-														permissões no servidor.
-														A operação será feita um
-														por um.
-													</Text>
-												</View>
-												<View style={styles.buttons}>
-													<Pressable
-														style={[
-															styles.button,
-															styles.cancelButton,
-														]}
-														onPress={() =>
-															setConfirmDestination(
-																null,
-															)
-														}
-													>
-														<Text
-															style={
-																styles.cancelText
-															}
-														>
-															Voltar
-														</Text>
-													</Pressable>
-													<Pressable
-														style={[
-															styles.button,
-															styles.primaryButton,
-															!connectOk ||
-															movePermission !==
-																true
-																? styles.disabledButton
-																: null,
-														]}
-														disabled={
-															!connectOk ||
-															movePermission !==
-																true
-														}
-														onPress={() =>
-															void confirmMove(
-																destination,
-															)
-														}
-													>
-														<Text
-															style={
-																styles.primaryText
-															}
-														>
-															Confirmar
-															movimentação
-														</Text>
-													</Pressable>
-												</View>
-											</View>
-										) : null}
-									</View>
-								)
-							})}
-						</BottomSheetScrollView>
-						<View style={styles.buttons}>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={() => setScreen('members')}
-							>
-								<Text style={styles.cancelText}>
-									Voltar à seleção
-								</Text>
-							</Pressable>
-							<Pressable
-								style={[styles.button, styles.cancelButton]}
-								onPress={close}
-							>
-								<Text style={styles.cancelText}>Fechar</Text>
-							</Pressable>
-						</View>
-					</>
+					<DestinationsScreen
+						destinations={destinations}
+						effectiveGuildId={effectiveGuildId}
+						confirmDestination={confirmDestination}
+						chosenPeople={chosen}
+						sourceName={sourceChannel?.name ?? sourceChannelId}
+						canMove={movePermission === true}
+						loadingDestinations={loadingDestinations}
+						destinationsError={destinationsError}
+						onSelectDestination={setConfirmDestination}
+						onClearConfirm={() => setConfirmDestination(null)}
+						onBackToMembers={() => setScreen('members')}
+						onClose={close}
+						onConfirmDestination={destination =>
+							void confirmMove(destination)
+						}
+					/>
 				)}
 
 				{screen === 'result' && (
