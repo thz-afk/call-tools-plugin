@@ -647,6 +647,17 @@ export function MoveSheet({
 		}
 	}, [participants.length, screen, windowHeight])
 
+	// The host sheet registers its snap points and runs its opening
+	// animation after mount; an expand issued only at mount can land on
+	// the initial lower snap. Re-expand shortly after opening (once the
+	// animation has settled) to reach the expanded snap reliably.
+	useEffect(() => {
+		const timer = setTimeout(() => {
+			sheetRef.current?.expandActionSheet?.()
+		}, 600)
+		return () => clearTimeout(timer)
+	}, [])
+
 	const chosen = participants.filter(p => selected.has(p.id))
 
 	const toggle = (userId: string) => {
@@ -817,7 +828,10 @@ export function MoveSheet({
 			handleDisabled
 			ref={sheetRef}
 		>
-			<View style={[styles.container, { height: sheetHeight }]}>
+			<View
+				style={[styles.container, { height: sheetHeight }]}
+				onLayout={() => sheetRef.current?.expandActionSheet?.()}
+			>
 				<View
 					style={{
 						flexDirection: 'row',
