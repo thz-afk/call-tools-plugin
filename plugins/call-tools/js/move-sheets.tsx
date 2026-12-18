@@ -322,11 +322,12 @@ export function MoveSheet({
 	}, [sourceChannel, sourceChannelId, effectiveGuildId, currentUserId])
 
 	// The sheet can open at its initial (lower) snap when the participant
-	// list is not loaded yet; force the expanded snap on mount and again
-	// once participants arrive so the picker always opens at the top.
+	// list is not loaded yet or the window height has not settled; force
+	// the expanded snap on mount, on window-height changes, and again once
+	// participants arrive so the picker always opens at the top.
 	useEffect(() => {
 		sheetRef.current?.expandActionSheet?.()
-	}, [])
+	}, [windowHeight])
 
 	useEffect(() => {
 		if (participants.length > 0) sheetRef.current?.expandActionSheet?.()
@@ -500,6 +501,8 @@ export function MoveSheet({
 			startHeight={Math.round(windowHeight)}
 			maxHeight={Math.round(windowHeight)}
 			handleDisabled
+			containerHeight={Math.round(windowHeight)}
+			contentHeight={Math.round(windowHeight)}
 			ref={sheetRef}
 		>
 			<View
