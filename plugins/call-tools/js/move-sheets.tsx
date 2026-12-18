@@ -211,12 +211,10 @@ export function openMoveSheet(sourceChannelId: string, guildId: string) {
 function MemberRow({
 	participant,
 	selected,
-	canMove,
 	onToggle,
 }: {
 	participant: VoiceParticipantInfo
 	selected: boolean
-	canMove: boolean
 	onToggle: () => void
 }) {
 	const showAvatars = getSettings().showAvatars
@@ -244,11 +242,10 @@ function MemberRow({
 					{safeDisplayText(participant.name)}
 					{participant.nameHasHiddenFormatting ? ' ⚠' : ''}
 				</Text>
-				<Text style={styles.username}>
+				<Text style={styles.username} numberOfLines={1}>
 					@{safeDisplayText(participant.username)}
 					{participant.usernameHasHiddenFormatting ? ' ⚠' : ''} · ID{' '}
 					{participant.id}
-					{canMove ? '' : ' · permissão MOVE_MEMBERS não confirmada'}
 				</Text>
 			</View>
 			<View
@@ -291,8 +288,8 @@ function DestinationRow({
 	return (
 		<View>
 			<Pressable
-				accessibilityRole="radio"
-				accessibilityState={{ checked: confirming }}
+				accessibilityRole="button"
+				accessibilityState={{ selected: confirming }}
 				style={[styles.row, confirming ? styles.rowSelected : null]}
 				onPress={() => onSelect()}
 			>
@@ -307,11 +304,12 @@ function DestinationRow({
 						{destination.userLimit > 0
 							? ` · limite de ${destination.userLimit}`
 							: ''}
-						{connectOk ? '' : ' · permissão CONNECT não confirmada'}
-						{canMove
-							? ''
-							: ' · permissão MOVE_MEMBERS não confirmada'}
 					</Text>
+					{!connectOk ? (
+						<Text style={styles.errorText}>
+							permissão CONNECT não confirmada
+						</Text>
+					) : null}
 				</View>
 				<Text
 					style={{
@@ -439,6 +437,12 @@ function MembersScreen({
 				{chosenCount} selecionado(s). A movimentação acontece um por um,
 				com verificação da call de origem antes de cada requisição.
 			</Text>
+			{!canMove ? (
+				<Text style={styles.errorText}>
+					A permissão MOVE_MEMBERS não pôde ser confirmada neste
+					canal; a movimentação ficará bloqueada.
+				</Text>
+			) : null}
 			{loadError ? (
 				<Text style={styles.errorText}>{loadError}</Text>
 			) : null}
@@ -455,7 +459,6 @@ function MembersScreen({
 						key={participant.id}
 						participant={participant}
 						selected={selected.has(participant.id)}
-						canMove={canMove}
 						onToggle={() => onToggle(participant.id)}
 					/>
 				))}
@@ -521,6 +524,12 @@ function DestinationsScreen({
 				Selecionados: {chosenPeople.length}. Escolha um destino para
 				revisar a operação.
 			</Text>
+			{!canMove ? (
+				<Text style={styles.errorText}>
+					A permissão MOVE_MEMBERS não pôde ser confirmada neste
+					canal; a movimentação ficará bloqueada.
+				</Text>
+			) : null}
 			{loadingDestinations ? (
 				<Text style={styles.hint}>Carregando canais de voz...</Text>
 			) : null}
@@ -556,10 +565,10 @@ function DestinationsScreen({
 					<Text style={styles.cancelText}>Voltar à seleção</Text>
 				</Pressable>
 				<Pressable
-					style={[styles.button, styles.primaryButton]}
+					style={[styles.button, styles.cancelButton]}
 					onPress={onClose}
 				>
-					<Text style={styles.primaryText}>Fechar</Text>
+					<Text style={styles.cancelText}>Fechar</Text>
 				</Pressable>
 			</View>
 		</>
