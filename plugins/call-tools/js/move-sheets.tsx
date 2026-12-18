@@ -41,7 +41,7 @@ export interface MoveSheetProps {
 }
 
 const styles = {
-	container: { paddingHorizontal: 16, paddingBottom: 16 },
+	container: { flex: 1, paddingHorizontal: 16, paddingBottom: 16 },
 	title: {
 		color: '#f2f3f5',
 		fontSize: 17,
