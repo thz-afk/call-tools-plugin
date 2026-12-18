@@ -43,6 +43,7 @@ import {
 	updateDiagnostics,
 } from './shared'
 import { installTicketNotifications } from './tickets'
+import { installSoundboardAutoPlay } from './soundboard'
 import type { PluginApi } from '@valenced/plugins/types'
 import type { FC, ReactElement, ReactNode } from 'react'
 import type { ControlButtonDescriptor } from './recorder'
@@ -766,6 +767,7 @@ export default plugin<{ jsonStorage: Settings }>({
 			patchProfileOverflow(onError),
 			patchVoiceControls(onError),
 			installTicketNotifications(),
+			installSoundboardAutoPlay(),
 		)
 	},
 	async stop(api: PluginApi<{ jsonStorage: Settings }>) {

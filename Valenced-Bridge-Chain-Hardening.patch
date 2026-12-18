@@ -1,0 +1,1088 @@
+--- a/android/api/src/main/kotlin/app/valenced/bridge/ValencedBridge.kt
++++ b/android/api/src/main/kotlin/app/valenced/bridge/ValencedBridge.kt
+@@ -17,7 +17,8 @@
+     /**
+      * Register a native method callable from JS.
+      *
+-     * If [name] is already registered, the new handler replaces the old one and a warning is logged.
++     * Duplicate names are rejected. A registration collision must not silently replace
++     * an existing native handler, as that could redirect another plugin's bridge calls.
+      * 
+      * Arguments and return values are converted by React Native:
+      * https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/bridge/Arguments.kt
+@@ -37,6 +38,21 @@
+     fun registerAsyncMethod(name: String, handler: suspend (args: List<Any?>) -> Any?)
+ 
+     /**
++     * Register a method owned by a managed plugin. The owner is supplied by the host's
++     * PluginScope wrapper, not by plugin JavaScript or bridge call payloads.
++     * Implementations which do not support owner tracking retain the legacy behavior.
++     */
++    fun registerOwnedMethod(ownerId: String, name: String, handler: (args: List<Any?>) -> Any?) =
++        registerMethod(name, handler)
++
++    /** Suspending counterpart of [registerOwnedMethod]. */
++    fun registerOwnedAsyncMethod(ownerId: String, name: String, handler: suspend (args: List<Any?>) -> Any?) =
++        registerAsyncMethod(name, handler)
++
++    /** Remove only methods registered for [ownerId], normally after that plugin stops. */
++    fun unregisterOwner(ownerId: String) {}
++
++    /**
+      * Invoke a JS method on the `ValencedBridge` callable module and await JS's `valenced.__callableReturn` reply.
+      *
+      * Throws if JS responds with an error or if JavaScript isn't ready (check [isReady]). May suspend forever if JS never replies.
+--- a/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/NativeBridgeMethodRegistry.kt
++++ b/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/NativeBridgeMethodRegistry.kt
+@@ -0,0 +1,75 @@
++package app.valenced.xposed.tweaks.bridge
++
++internal typealias NativeMethodHandler = (args: List<Any?>) -> Any?
++internal typealias NativeAsyncMethodHandler = suspend (args: List<Any?>) -> Any?
++
++internal sealed class RegisteredBridgeMethod {
++    abstract val ownerId: String?
++
++    data class Sync(
++        override val ownerId: String?,
++        val handler: NativeMethodHandler,
++    ) : RegisteredBridgeMethod()
++
++    data class Async(
++        override val ownerId: String?,
++        val handler: NativeAsyncMethodHandler,
++    ) : RegisteredBridgeMethod()
++}
++
++/** Restricts bridge method keys to stable, non-empty dotted identifiers. */
++private val reservedBridgeSegments = setOf("__proto__", "prototype", "constructor")
++private val bridgeSegmentPattern = Regex("[A-Za-z0-9_-]+")
++
++/** Restricts bridge identifiers to stable dotted names without prototype-sensitive segments. */
++internal fun isValidBridgeMethodName(name: String): Boolean =
++    name.length in 1..160 && name.split('.').let { segments ->
++        segments.size >= 2 && segments.all { it.isNotEmpty() && bridgeSegmentPattern.matches(it) && it !in reservedBridgeSegments }
++    }
++
++/** Restricts native owner identifiers to stable plugin IDs. */
++internal fun isValidBridgeOwnerId(ownerId: String): Boolean =
++    ownerId.length in 1..128 && ownerId.split('.').all { it.isNotEmpty() && bridgeSegmentPattern.matches(it) && it !in reservedBridgeSegments }
++
++/**
++ * Process-global method table with collision rejection and lifecycle ownership.
++ * Ownership permits the host to remove methods on plugin stop; it is not caller
++ * authentication, because the current JS bridge payload carries no origin identity.
++ */
++internal class NativeBridgeMethodRegistry {
++    private val handlers = mutableMapOf<String, RegisteredBridgeMethod>()
++
++    @Synchronized
++    fun register(name: String, ownerId: String?, handler: NativeMethodHandler) {
++        validate(name, ownerId)
++        check(name !in handlers) { "Native bridge method is already registered: $name" }
++        handlers[name] = RegisteredBridgeMethod.Sync(ownerId, handler)
++    }
++
++    @Synchronized
++    fun registerAsync(name: String, ownerId: String?, handler: NativeAsyncMethodHandler) {
++        validate(name, ownerId)
++        check(name !in handlers) { "Native bridge method is already registered: $name" }
++        handlers[name] = RegisteredBridgeMethod.Async(ownerId, handler)
++    }
++
++    @Synchronized
++    fun get(name: String): RegisteredBridgeMethod? = handlers[name]
++
++    @Synchronized
++    fun unregisterOwner(ownerId: String) {
++        require(isValidBridgeOwnerId(ownerId)) { "Invalid native bridge owner ID." }
++        val owned = handlers.filterValues { it.ownerId == ownerId }.keys.toList()
++        owned.forEach(handlers::remove)
++    }
++
++    @Synchronized
++    fun clear() = handlers.clear()
++
++    private fun validate(name: String, ownerId: String?) {
++        require(isValidBridgeMethodName(name)) { "Invalid native bridge method name." }
++        if (ownerId != null) {
++            require(isValidBridgeOwnerId(ownerId)) { "Invalid native bridge owner ID." }
++        }
++    }
++}
+--- a/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/ValencedBridgeSupport.kt
++++ b/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/ValencedBridgeSupport.kt
+@@ -12,21 +12,22 @@
+ import kotlinx.coroutines.*
+ import java.lang.ref.WeakReference
+ import java.lang.reflect.Method
++import java.util.UUID
+ import java.util.concurrent.ConcurrentHashMap
+ 
+-typealias MethodCallback = (args: List<Any?>) -> Any?
+-typealias AsyncMethodCallback = suspend (args: List<Any?>) -> Any?
++typealias MethodCallback = NativeMethodHandler
++typealias AsyncMethodCallback = NativeAsyncMethodHandler
+ 
+ object ValencedBridgeRegistry : ValencedBridge {
+     internal val log: Logger = logger("valencedBridge")
+ 
+     // Registered from the main thread, read from the React threads.
+-    private val methods: MutableMap<String, MethodCallback> = ConcurrentHashMap()
+-    private val asyncMethods: MutableMap<String, AsyncMethodCallback> = ConcurrentHashMap()
+-
+-    /** Pending [callJSMethod] replies. Positional: guarded by [jsCallableLock]. */
+-    private val jsCallableReturnQueue = ArrayDeque<CompletableDeferred<Any?>>()
++    private val methods = NativeBridgeMethodRegistry()
++
++    /** Pending JS calls keyed by an unguessable per-invocation correlation ID. */
++    private val pendingJSCalls = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
+     private val jsCallableLock = Any()
++    private val jsCallTimeoutMs = 30_000L
+ 
+     /** Executes async method handlers off the React native-modules thread. */
+     private val dispatchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+@@ -55,17 +56,19 @@
+     override val isReady: Boolean
+         get() = reactInstanceCallFunctionOnModule != null && reactInstance?.get() != null
+ 
+-    override fun registerMethod(name: String, handler: MethodCallback) {
+-        if (methods.containsKey(name) || asyncMethods.containsKey(name))
+-            log.w("Bridge method already exists and will be overridden: $name")
+-        methods[name] = handler
+-    }
+-
+-    override fun registerAsyncMethod(name: String, handler: AsyncMethodCallback) {
+-        if (methods.containsKey(name) || asyncMethods.containsKey(name))
+-            log.w("Bridge method already exists and will be overridden: $name")
+-        asyncMethods[name] = handler
+-    }
++    override fun registerMethod(name: String, handler: MethodCallback) =
++        methods.register(name, null, handler)
++
++    override fun registerAsyncMethod(name: String, handler: AsyncMethodCallback) =
++        methods.registerAsync(name, null, handler)
++
++    override fun registerOwnedMethod(ownerId: String, name: String, handler: MethodCallback) =
++        methods.register(name, ownerId, handler)
++
++    override fun registerOwnedAsyncMethod(ownerId: String, name: String, handler: AsyncMethodCallback) =
++        methods.registerAsync(name, ownerId, handler)
++
++    override fun unregisterOwner(ownerId: String) = methods.unregisterOwner(ownerId)
+ 
+     override suspend fun callJSMethod(name: String, args: List<Any?>): Any? {
+         val callFn = reactInstanceCallFunctionOnModule
+@@ -73,28 +76,34 @@
+         val instance = reactInstance?.get()
+             ?: error("Bridge not ready; no captured ReactInstance")
+ 
++        require(name.length in 1..160) { "Invalid JavaScript bridge method name." }
++        require(args.size <= 64) { "Too many JavaScript bridge arguments." }
++
++        val requestId = UUID.randomUUID().toString().replace("-", "")
+         val deferred = CompletableDeferred<Any?>()
+-
+-        // Enqueue + invoke atomically.
+-        // Replies are matched positionally, so the JS-side call order must equal the queue order,
+-        // and a failed invoke must not leave an orphan deferred behind (that would cross-complete every later reply).
+-        synchronized(jsCallableLock) {
+-            jsCallableReturnQueue.addLast(deferred)
+-            try {
+-                // JS-side errors surface asynchronously on the CPP thread and are uncatchable here.
+-                // [args.toNativeObject()] can throw however, so we catch it and remove the deferred.
+-                callFn.invoke(instance, JS_CALLABLE_MODULE_NAME, name, args.toNativeObject())
+-            } catch (e: Throwable) {
+-                jsCallableReturnQueue.remove(deferred)
+-                throw e
+-            }
+-        }
+-        return deferred.await()
++        check(pendingJSCalls.putIfAbsent(requestId, deferred) == null) {
++            "Could not allocate a unique JavaScript bridge request ID."
++        }
++        try {
++            // Correlation IDs prevent out-of-order async responses from completing another call.
++            // The ID is only a response correlation value, not caller authentication.
++            synchronized(jsCallableLock) {
++                val callArgs = ArrayList<Any?>(args.size + 1).apply {
++                    addAll(args)
++                    add(mapOf("__valencedBridgeResponseId" to requestId))
++                }
++                callFn.invoke(instance, JS_CALLABLE_MODULE_NAME, name, callArgs.toNativeObject())
++            }
++            return withTimeout(jsCallTimeoutMs) { deferred.await() }
++        } finally {
++            pendingJSCalls.remove(requestId, deferred)
++        }
+     }
+ 
+     internal fun clearMethods() {
+         methods.clear()
+-        asyncMethods.clear()
++        pendingJSCalls.values.forEach { it.completeExceptionally(CancellationException("Valenced bridge is restarting.")) }
++        pendingJSCalls.clear()
+     }
+ 
+     internal fun captureReactInstance(instance: Any) {
+@@ -114,56 +123,98 @@
+     }
+ 
+     /**
++     * Checks the converted bridge graph before dispatch. React Native already allocated the
++     * ReadableMap graph, but this prevents unbounded values from reaching plugin handlers.
++     */
++    private fun isBoundedBridgeValue(value: Any?, depth: Int = 0, budget: IntArray = intArrayOf(0)): Boolean {
++        if (depth > 16 || ++budget[0] > 600_000) return false
++        return when (value) {
++            null, is Boolean -> true
++            is String -> value.length <= 16 * 1024 * 1024
++            is Number -> value.toDouble().isFinite()
++            is List<*> -> value.size <= 100_000 && value.all { isBoundedBridgeValue(it, depth + 1, budget) }
++            is Map<*, *> -> value.size <= 10_000 && value.all { (key, child) ->
++                key is String && key.length in 1..128 &&
++                    key !in setOf("__proto__", "prototype", "constructor") &&
++                    isBoundedBridgeValue(child, depth + 1, budget)
++            }
++            else -> false
++        }
++    }
++
++    /** Returns null for non-Valenced calls; invalid Valenced payloads are handled as errors. */
++    private fun extractCallData(rawCallData: Any): Pair<Map<*, *>, Map<*, *>>? {
++        val converted = readableMapToHashMap?.invoke(rawCallData) as? Map<*, *> ?: return null
++        val callData = converted[NATIVE_CALL_DATA_KEY] as? Map<*, *> ?: return null
++        if (!isBoundedBridgeValue(converted) || converted.size != 1 || callData.size != 2 ||
++            callData.keys != setOf(NATIVE_METHOD_NAME_KEY, NATIVE_METHOD_ARGS_KEY)) {
++            throw IllegalArgumentException("Invalid or oversized native bridge payload.")
++        }
++        return converted to callData
++    }
++
++    /**
+      * Returns the wrapped `{result | error}` payload if [rawCallData] was for Valenced bridge,
+      * or `null` if it wasn't ours (should let the original method run).
+      */
+-    @Suppress("UNCHECKED_CAST")
+     internal fun tryDispatchNative(rawCallData: Any): Map<String, Any?>? {
+-        val hm = readableMapToHashMap?.invoke(rawCallData) as? HashMap<String, Any?> ?: return null
+-        val callData = hm[NATIVE_CALL_DATA_KEY] as? HashMap<String, Any?> ?: return null
+-
++        val extracted = try {
++            extractCallData(rawCallData)
++        } catch (e: Throwable) {
++            log.w("Rejected malformed synchronous native bridge payload", e)
++            return mapOf("error" to "Invalid or oversized native bridge payload.")
++        } ?: return null
++        val callData = extracted.second
+         return try {
+             val name = callData[NATIVE_METHOD_NAME_KEY] as? String
+                 ?: throw Error("Invalid native bridge call data")
+-            val handler = methods[name] ?: throw Error(
+-                if (name in asyncMethods) "Native bridge method is async-only: $name"
+-                else "Native bridge method not registered: $name"
+-            )
++            val registration = methods.get(name)
++            if (registration !is RegisteredBridgeMethod.Sync) {
++                throw Error(
++                    if (registration is RegisteredBridgeMethod.Async) "Native bridge method is async-only: $name"
++                    else "Native bridge method not registered: $name"
++                )
++            }
+             val args = callData[NATIVE_METHOD_ARGS_KEY] as? List<Any?>
+                 ?: throw Error("Invalid native bridge args (expected List)")
+-
+-            val result = handler(args).toNativeObject()
++            if (args.size > 64) throw Error("Too many native bridge arguments.")
++
++            val result = registration.handler(args).toNativeObject()
++            if (!isBoundedBridgeValue(result)) throw Error("Native bridge result exceeded safety limits.")
+             mapOf("result" to result)
+         } catch (e: Throwable) {
+-            mapOf("error" to e.stackTraceToString())
+-        }
+-    }
+-
+-    /**
+-     * Async-capable dispatch for the promise-based bridge path.
+-     *
+-     * Returns `false` if [rawCallData] wasn't ours (should let the original method run).
+-     * Returns `true` when handled. [complete] receives the `{result | error}` payload synchronously
+-     * for [registerMethod] handlers (preserving their threading), or later from [dispatchScope] for [registerAsyncMethod] handlers.
+-     */
+-    @Suppress("UNCHECKED_CAST")
++            log.e("Synchronous native bridge dispatch failed", e)
++            mapOf("error" to "Native bridge call failed. Check Valenced logs for details.")
++        }
++    }
++
++    /** Async-capable dispatch with bounded arguments and opaque error responses. */
+     internal fun tryDispatchNativeAsync(rawCallData: Any, complete: (Map<String, Any?>) -> Unit): Boolean {
+-        val hm = readableMapToHashMap?.invoke(rawCallData) as? HashMap<String, Any?> ?: return false
+-        val callData = hm[NATIVE_CALL_DATA_KEY] as? HashMap<String, Any?> ?: return false
++        val extracted = try {
++            extractCallData(rawCallData)
++        } catch (e: Throwable) {
++            log.w("Rejected malformed asynchronous native bridge payload", e)
++            complete(mapOf("error" to "Invalid or oversized native bridge payload."))
++            return true
++        } ?: return false
++        val callData = extracted.second
+ 
+         try {
+             val name = callData[NATIVE_METHOD_NAME_KEY] as? String
+                 ?: throw Error("Invalid native bridge call data")
+             val args = callData[NATIVE_METHOD_ARGS_KEY] as? List<Any?>
+                 ?: throw Error("Invalid native bridge args (expected List)")
+-
+-            val asyncHandler = asyncMethods[name]
+-            if (asyncHandler != null) {
+-                dispatchScope.launch {
++            if (args.size > 64) throw Error("Too many native bridge arguments.")
++
++            when (val registration = methods.get(name)) {
++                is RegisteredBridgeMethod.Async -> dispatchScope.launch {
+                     val response = try {
+-                        mapOf("result" to asyncHandler(args).toNativeObject())
++                        val result = registration.handler(args).toNativeObject()
++                        if (!isBoundedBridgeValue(result)) throw Error("Native bridge result exceeded safety limits.")
++                        mapOf("result" to result)
+                     } catch (e: Throwable) {
+-                        mapOf("error" to e.stackTraceToString())
++                        log.e("Asynchronous native bridge dispatch failed", e)
++                        mapOf("error" to "Native bridge call failed. Check Valenced logs for details.")
+                     }
+                     try {
+                         complete(response)
+@@ -171,24 +222,31 @@
+                         log.e("Failed to deliver async bridge result for $name", e)
+                     }
+                 }
+-            } else {
+-                val handler = methods[name] ?: throw Error("Native bridge method not registered: $name")
+-                complete(mapOf("result" to handler(args).toNativeObject()))
++                is RegisteredBridgeMethod.Sync -> {
++                    val result = registration.handler(args).toNativeObject()
++                    if (!isBoundedBridgeValue(result)) throw Error("Native bridge result exceeded safety limits.")
++                    complete(mapOf("result" to result))
++                }
++                null -> throw Error("Native bridge method not registered: $name")
+             }
+         } catch (e: Throwable) {
+-            complete(mapOf("error" to e.stackTraceToString()))
++            log.e("Native bridge dispatch rejected or failed", e)
++            complete(mapOf("error" to "Native bridge call failed. Check Valenced logs for details."))
+         }
+         return true
+     }
+ 
+-    /**
+-     * Completes the next pending [CompletableDeferred] in the JS-callable return queue.
+-     * Used by the built-in `valenced.__callableReturn` bridge method registered in [valencedBridgeSupport].
+-     */
+-    internal fun completeNextJSCallable(result: Any?, error: Any?) {
+-        val deferred = synchronized(jsCallableLock) { jsCallableReturnQueue.removeFirstOrNull() } ?: return
+-        if (error != null) deferred.completeExceptionally(Error("JS returned error: $error"))
+-        else deferred.complete(result)
++    /** Completes only the invocation that supplied this correlation ID. */
++    internal fun completeJSCallable(requestId: String, result: Any?, error: String?) {
++        if (!requestId.matches(Regex("[a-f0-9]{32}"))) return
++        val deferred = pendingJSCalls.remove(requestId) ?: return
++        if (error != null) {
++            deferred.completeExceptionally(Error("JavaScript bridge method failed: ${error.take(1024)}"))
++        } else if (!isBoundedBridgeValue(result)) {
++            deferred.completeExceptionally(Error("JavaScript bridge result exceeded safety limits."))
++        } else {
++            deferred.complete(result)
++        }
+     }
+ 
+     /**
+@@ -272,11 +330,13 @@
+ 
+     // Native -> JS return (async, `valenced.__callableReturn`)
+     ValencedBridgeRegistry.registerMethod("valenced.__callableReturn") { args ->
+-        @Suppress("UNCHECKED_CAST")
+-        val data = args.firstOrNull() as? Map<String, Any?> ?: emptyMap()
+-        ValencedBridgeRegistry.completeNextJSCallable(
++        val data = args.singleOrNull() as? Map<*, *> ?: return@registerMethod null
++        val requestId = data["requestId"] as? String ?: return@registerMethod null
++        val error = (data["error"] as? String)?.take(1024)
++        ValencedBridgeRegistry.completeJSCallable(
++            requestId = requestId,
+             result = data["result"],
+-            error = data["error"],
++            error = error,
+         )
+         null
+     }
+--- a/android/src/main/kotlin/app/valenced/xposed/tweaks/plugins/PluginLifecycle.kt
++++ b/android/src/main/kotlin/app/valenced/xposed/tweaks/plugins/PluginLifecycle.kt
+@@ -13,6 +13,7 @@
+ import app.valenced.xposed.ScopedDexFinder
+ import app.valenced.xposed.api.DexFinder
+ import app.valenced.xposed.api.HostScope
++import app.valenced.bridge.ValencedBridge
+ import app.valenced.xposed.api.callJSMethod
+ import app.valenced.xposed.runSuspendCatching
+ import app.valenced.xposed.tweaks.plugins.internal.InternalPluginFlags
+@@ -33,6 +34,31 @@
+     val errorSyncJob: Job,
+ )
+ 
++/** Binds registrations made through a PluginScope to that plugin's lifecycle owner. */
++private class PluginOwnedBridge(
++    private val delegate: ValencedBridge,
++    private val ownerId: String,
++) : ValencedBridge {
++    override val isReady: Boolean get() = delegate.isReady
++
++    override fun registerMethod(name: String, handler: (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedMethod(ownerId, name, handler)
++
++    override fun registerAsyncMethod(name: String, handler: suspend (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedAsyncMethod(ownerId, name, handler)
++
++    override fun registerOwnedMethod(ownerId: String, name: String, handler: (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedMethod(this.ownerId, name, handler)
++
++    override fun registerOwnedAsyncMethod(ownerId: String, name: String, handler: suspend (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedAsyncMethod(this.ownerId, name, handler)
++
++    override fun unregisterOwner(ownerId: String) = delegate.unregisterOwner(this.ownerId)
++
++    override suspend fun callJSMethod(name: String, args: List<Any?>): Any? =
++        delegate.callJSMethod(name, args)
++}
++
+ internal class PluginScopeImpl(
+     tweakScope: HostScope,
+     plugin: Plugin,
+@@ -41,6 +67,7 @@
+ ) : PluginScope, HostScope by tweakScope {
+     override val log: Logger = logger("plugin:${plugin.manifest.id}")
+     override val manifest = plugin.manifest
++    override val bridge: ValencedBridge = PluginOwnedBridge(tweakScope.bridge, manifest.id)
+ 
+     override val dexFinder: DexFinder = ScopedDexFinder("plugin:${manifest.id}@${manifest.version}:")
+ 
+@@ -200,6 +227,9 @@
+     } catch (e: Throwable) {
+         entry.scope.errors.tryEmit(e)
+         pluginLog.e("Plugin $pluginId threw in stop()", e)
++    } finally {
++        // A stopped plugin must not leave callable native methods behind.
++        entry.scope.bridge.unregisterOwner(pluginId)
+     }
+ 
+     // Wait for persistence to finish.
+--- a/android/src/test/kotlin/app/valenced/xposed/tweaks/bridge/BridgeMethodNameTest.kt
++++ b/android/src/test/kotlin/app/valenced/xposed/tweaks/bridge/BridgeMethodNameTest.kt
+@@ -0,0 +1,62 @@
++package app.valenced.xposed.tweaks.bridge
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertIs
++import kotlin.test.assertTrue
++import kotlin.test.assertFailsWith
++
++class BridgeMethodNameTest {
++    @Test
++    fun `accepts stable dotted method identifiers and plugin owners`() {
++        assertTrue(isValidBridgeMethodName("valenced.info"))
++        assertTrue(isValidBridgeMethodName("dev.valenced.call-tools.recording.start"))
++        assertTrue(isValidBridgeMethodName("plugins.example_plugin.v1-method"))
++        assertTrue(isValidBridgeOwnerId("dev.valenced.call-tools"))
++    }
++
++    @Test
++    fun `rejects malformed or oversized method and owner identifiers`() {
++        assertFalse(isValidBridgeMethodName(""))
++        assertFalse(isValidBridgeMethodName("bad name"))
++        assertFalse(isValidBridgeMethodName("method\nInjected"))
++        assertFalse(isValidBridgeMethodName("method/../other"))
++        assertFalse(isValidBridgeMethodName("x".repeat(161)))
++        assertFalse(isValidBridgeMethodName("a..b"))
++        assertFalse(isValidBridgeMethodName("a.__proto__.b"))
++        assertFalse(isValidBridgeMethodName("a.constructor"))
++        assertFalse(isValidBridgeOwnerId("../other"))
++        assertFalse(isValidBridgeOwnerId("plugin.__proto__"))
++        assertFalse(isValidBridgeOwnerId("x".repeat(129)))
++    }
++
++    @Test
++    fun `duplicate sync or async names are rejected instead of overriding`() {
++        val registry = NativeBridgeMethodRegistry()
++        registry.register("plugin.do-work", "plugin.a") { "first" }
++        assertFailsWith<IllegalStateException> {
++            registry.register("plugin.do-work", "plugin.b") { "replacement" }
++        }
++        assertFailsWith<IllegalStateException> {
++            registry.registerAsync("plugin.do-work", "plugin.b") { "async replacement" }
++        }
++        val registered = assertIs<RegisteredBridgeMethod.Sync>(registry.get("plugin.do-work"))
++        assertEquals("plugin.a", registered.ownerId)
++        assertEquals("first", registered.handler(emptyList()))
++    }
++
++    @Test
++    fun `stopping a plugin removes only its native methods`() {
++        val registry = NativeBridgeMethodRegistry()
++        registry.register("plugin.a.method", "plugin.a") { 1 }
++        registry.registerAsync("plugin.b.method", "plugin.b") { 2 }
++        registry.register("valenced.info", null) { "host" }
++
++        registry.unregisterOwner("plugin.a")
++
++        assertEquals(null, registry.get("plugin.a.method"))
++        assertIs<RegisteredBridgeMethod.Async>(registry.get("plugin.b.method"))
++        assertIs<RegisteredBridgeMethod.Sync>(registry.get("valenced.info"))
++    }
++}
+--- a/bundle/lib/modules/src/native/_internal.ts
++++ b/bundle/lib/modules/src/native/_internal.ts
+@@ -4,4 +4,4 @@
+ // Moved to here to expose to hidden API
+ export const ExposedJSMethods: {
+     [methodName: string]: AnyFunction
+-} = {}
++} = Object.create(null) as { [methodName: string]: AnyFunction }
+--- a/bundle/lib/modules/src/native/index.ts
++++ b/bundle/lib/modules/src/native/index.ts
+@@ -1,189 +1,241 @@
+-import { getCurrentStack, getErrorStack } from '@valenced/utils/error'
+-import { ExposedJSMethods } from './_internal'
+-import type { AnyFunction } from '@valenced/utils/types'
+-
+-const turboModuleProxy = globalThis.__turboModuleProxy
+-
+-/**
+- * Backwards compatible way to get a native module. Throws an error if the module is not found.
+- *
+- * Use this as a replacement to `TurboModuleRegistry.getEnforcing()`.
+- *
+- * @see {@link https://github.com/facebook/react-native/blob/main/packages/react-native/Libraries/TurboModule/TurboModuleRegistry.js#L19-L39 React Native's source}
+- *
+- * @param name The name of the native module to get.
+- */
+-export function getNativeModule<T>(name: string): T | null {
+-    const module =
+-        // Non-bridgeless with TurboModules
+-        turboModuleProxy?.(name) ??
+-        // Bridgeless & legacy modules
+-        nativeModuleProxy[name]
+-
+-    if (module) return module as T
+-
+-    throw new Error(`Unable to access native module: ${name}`)
+-}
+-
+-const nativeSyncCall = (payload: object) => {
+-    const bridge = (globalThis as any)[Symbol.for('valenced.bridge.call.sync')]
+-    if (bridge) return bridge(payload)
+-
+-    const Bridge = getNativeModule<{
+-        getBBox(handle: number, options: object): object
+-    }>('RNSVGRenderableModule')!
+-    return Bridge.getBBox(0, payload)
+-}
+-
+-const nativeAsyncCall = (payload: object) => {
+-    const bridgeAsync = (globalThis as any)[Symbol.for('valenced.bridge.call.async')]
+-    if (bridgeAsync) return bridgeAsync(payload)
+-
+-    const BridgePromise = getNativeModule<{
+-        readAsDataURL(map: object): Promise<any>
+-    }>('FileReaderModule')!
+-    return BridgePromise.readAsDataURL(payload)
+-}
+-
+-function makePayload(name: string, args: any[]): object {
+-    return {
+-        valenced: {
+-            method: name,
+-            args: args,
+-        },
+-    }
+-}
+-
+-/**
+- * Calls a method on the native module and returns a promise that resolves with the result.
+- *
+- * @param name The name of the native method to call.
+- * @param args The arguments to pass to the native method.
+- * @returns A promise that resolves with the result of the native method call.
+- */
+-export async function callNativeMethod<N extends MethodName>(
+-    name: N,
+-    args: MethodArgs<N>,
+-): Promise<MethodResult<N>> {
+-    try {
+-        const result = await nativeAsyncCall(makePayload(name, args))
+-
+-        if (result && typeof result === 'object') {
+-            if ('error' in result) throw result.error
+-            if ('result' in result) return result.result as MethodResult<N>
+-        }
+-
+-        throw 'The module did not return a valid result. The native hook must have failed.'
+-    } catch (error) {
+-        throw new Error(`Call failed: ${error}`)
+-    }
+-}
+-
+-/**
+- * Calls a method on the native module synchronously and returns the result.
+- *
+- * Only use synchronous methods when absolutely necessary, as they block JS execution until the native method returns.
+- *
+- * @param name The name of the native method to call.
+- * @param args The arguments to pass to the native method.
+- * @returns The result of the native method call.
+- */
+-export function callNativeMethodSync<N extends MethodName>(
+-    name: N,
+-    args: MethodArgs<N>,
+-): MethodResult<N> {
+-    try {
+-        const result = nativeSyncCall(makePayload(name, args))
+-
+-        if ('error' in result) throw result.error
+-        if ('result' in result) return result.result as MethodResult<N>
+-
+-        throw 'The module did not return a valid result. The native hook must have failed.'
+-    } catch (error) {
+-        throw new Error(`Call failed: ${error}`)
+-    }
+-}
+-
+-/**
+- * Get the bridge information.
+- */
+-export function getBridgeInfo(): BridgeInfo | null {
+-    try {
+-        return callNativeMethodSync('valenced.info', [])
+-    } catch (e) {
+-        nativeLoggingHook(
+-            `\u001b[31mFailed to get native bridge info: ${e}\u001b[0m`,
+-            2,
+-        )
+-        return null
+-    }
+-}
+-
+-const CallableReturnNativeMethodName = 'valenced.__callableReturn' as const
+-const CallableModuleName = 'ValencedBridge'
+-
+-/**
+- * Registers a JS method that can be called from native code.
+- *
+- * @param name The name of the method to register.
+- * @param method The method implementation.
+- */
+-export function registerJSMethod(name: string, method: AnyFunction) {
+-    if (__DEV__ && ExposedJSMethods[name])
+-        nativeLoggingHook(
+-            `\u001b[33mWarning: Overwriting existing registered JS method: ${name}\n${getCurrentStack()}\u001b[0m`,
+-            1,
+-        )
+-
+-    ExposedJSMethods[name] = _wrapJSMethod(method)
+-}
+-
+-function _wrapJSMethod(method: AnyFunction) {
+-    return (...args: any[]) => {
+-        try {
+-            const ret = method(...args)
+-            if (ret instanceof Promise)
+-                ret.then(
+-                    result => _returnJSCall({ result: result ?? null }),
+-                    error => _returnJSCall({ error: getErrorStack(error) }),
+-                )
+-            else _returnJSCall({ result: ret ?? null })
+-        } catch (error) {
+-            _returnJSCall({ error: getErrorStack(error) })
+-        }
+-    }
+-}
+-
+-function _returnJSCall(payload: object) {
+-    callNativeMethodSync(CallableReturnNativeMethodName, [payload])
+-}
+-
+-RN$registerCallableModule(
+-    CallableModuleName,
+-    () =>
+-        new Proxy(ExposedJSMethods, {
+-            get(target, prop: string) {
+-                const method = target[prop]
+-                if (!method)
+-                    return () => {
+-                        // Can't catch this native side, this will crash the app
+-                        throw new Error(`JS method not found: ${prop}`)
+-                    }
+-                return method
+-            },
+-        }),
+-)
+-
+-export interface BridgeInfo {
+-    name: string
+-    version: number
+-}
+-
+-export type MethodName = Extract<keyof NativeMethods, string>
+-export type MethodArgs<T extends MethodName> = NativeMethods[T][0]
+-export type MethodResult<T extends MethodName> = NativeMethods[T][1]
+-
+-export interface NativeMethods {
+-    'valenced.info': [[], BridgeInfo]
+-    [CallableReturnNativeMethodName]: [[payload: object], void]
+-}
++import { getErrorStack } from '@valenced/utils/error'
++import { ExposedJSMethods } from './_internal'
++import type { AnyFunction } from '@valenced/utils/types'
++
++const turboModuleProxy = globalThis.__turboModuleProxy
++
++/**
++ * Backwards compatible way to get a native module. Throws an error if the module is not found.
++ *
++ * Use this as a replacement to `TurboModuleRegistry.getEnforcing()`.
++ *
++ * @see {@link https://github.com/facebook/react-native/blob/main/packages/react-native/Libraries/TurboModule/TurboModuleRegistry.js#L19-L39 React Native's source}
++ *
++ * @param name The name of the native module to get.
++ */
++export function getNativeModule<T>(name: string): T | null {
++    const module =
++        // Non-bridgeless with TurboModules
++        turboModuleProxy?.(name) ??
++        // Bridgeless & legacy modules
++        nativeModuleProxy[name]
++
++    if (module) return module as T
++
++    throw new Error(`Unable to access native module: ${name}`)
++}
++
++const nativeSyncCall = (payload: object) => {
++    const bridge = (globalThis as any)[Symbol.for('valenced.bridge.call.sync')]
++    if (bridge) return bridge(payload)
++
++    const Bridge = getNativeModule<{
++        getBBox(handle: number, options: object): object
++    }>('RNSVGRenderableModule')!
++    return Bridge.getBBox(0, payload)
++}
++
++const nativeAsyncCall = (payload: object) => {
++    const bridgeAsync = (globalThis as any)[Symbol.for('valenced.bridge.call.async')]
++    if (bridgeAsync) return bridgeAsync(payload)
++
++    const BridgePromise = getNativeModule<{
++        readAsDataURL(map: object): Promise<any>
++    }>('FileReaderModule')!
++    return BridgePromise.readAsDataURL(payload)
++}
++
++function makePayload(name: string, args: any[]): object {
++    return {
++        valenced: {
++            method: name,
++            args: args,
++        },
++    }
++}
++
++/**
++ * Calls a method on the native module and returns a promise that resolves with the result.
++ *
++ * @param name The name of the native method to call.
++ * @param args The arguments to pass to the native method.
++ * @returns A promise that resolves with the result of the native method call.
++ */
++export async function callNativeMethod<N extends MethodName>(
++    name: N,
++    args: MethodArgs<N>,
++): Promise<MethodResult<N>> {
++    try {
++        const result = await nativeAsyncCall(makePayload(name, args))
++
++        if (result && typeof result === 'object') {
++            if ('error' in result) throw result.error
++            if ('result' in result) return result.result as MethodResult<N>
++        }
++
++        throw 'The module did not return a valid result. The native hook must have failed.'
++    } catch (error) {
++        throw new Error(`Call failed: ${error}`)
++    }
++}
++
++/**
++ * Calls a method on the native module synchronously and returns the result.
++ *
++ * Only use synchronous methods when absolutely necessary, as they block JS execution until the native method returns.
++ *
++ * @param name The name of the native method to call.
++ * @param args The arguments to pass to the native method.
++ * @returns The result of the native method call.
++ */
++export function callNativeMethodSync<N extends MethodName>(
++    name: N,
++    args: MethodArgs<N>,
++): MethodResult<N> {
++    try {
++        const result = nativeSyncCall(makePayload(name, args))
++
++        if ('error' in result) throw result.error
++        if ('result' in result) return result.result as MethodResult<N>
++
++        throw 'The module did not return a valid result. The native hook must have failed.'
++    } catch (error) {
++        throw new Error(`Call failed: ${error}`)
++    }
++}
++
++/**
++ * Get the bridge information.
++ */
++export function getBridgeInfo(): BridgeInfo | null {
++    try {
++        return callNativeMethodSync('valenced.info', [])
++    } catch (e) {
++        nativeLoggingHook(
++            `\u001b[31mFailed to get native bridge info: ${e}\u001b[0m`,
++            2,
++        )
++        return null
++    }
++}
++
++const CallableReturnNativeMethodName = 'valenced.__callableReturn' as const
++const CallableModuleName = 'ValencedBridge'
++
++/**
++ * Registers a JS method that can be called from native code.
++ *
++ * @param name The name of the method to register.
++ * @param method The method implementation.
++ */
++const RESERVED_BRIDGE_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor'])
++const RESPONSE_ID_ARGUMENT = '__valencedBridgeResponseId'
++const RESPONSE_ID_PATTERN = /^[a-f0-9]{32}$/
++
++function isValidJSMethodName(name: unknown): name is string {
++    if (typeof name !== 'string' || name.length < 3 || name.length > 160) return false
++    const segments = name.split('.')
++    return (
++        segments.length >= 2 &&
++        segments.every(
++            segment =>
++                segment.length > 0 &&
++                /^[A-Za-z0-9_-]+$/.test(segment) &&
++                !RESERVED_BRIDGE_SEGMENTS.has(segment),
++        )
++    )
++}
++
++function takeResponseId(args: any[]): string | undefined {
++    const marker = args[args.length - 1]
++    if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return undefined
++    const descriptor = Object.getOwnPropertyDescriptor(marker, RESPONSE_ID_ARGUMENT)
++    const value = descriptor && 'value' in descriptor ? descriptor.value : undefined
++    if (typeof value !== 'string' || !RESPONSE_ID_PATTERN.test(value)) return undefined
++    args.pop()
++    return value
++}
++
++export function registerJSMethod(name: string, method: AnyFunction) {
++    if (!isValidJSMethodName(name)) throw new Error('Invalid JavaScript bridge method name.')
++    if (typeof method !== 'function') throw new TypeError('Bridge method must be a function.')
++    if (Object.prototype.hasOwnProperty.call(ExposedJSMethods, name))
++        throw new Error(`JavaScript bridge method is already registered: ${name}`)
++
++    Object.defineProperty(ExposedJSMethods, name, {
++        configurable: false,
++        enumerable: true,
++        writable: false,
++        value: _wrapJSMethod(method),
++    })
++}
++
++function _wrapJSMethod(method: AnyFunction) {
++    return (...incomingArgs: any[]) => {
++        const args = incomingArgs.slice()
++        const requestId = takeResponseId(args)
++        const respond = (payload: { result?: unknown; error?: unknown }) => {
++            // Older host bridges (including the iOS implementation) still use ordered replies.
++            // Preserve their response shape while Android uses request IDs for concurrency safety.
++            _returnJSCall(requestId ? { requestId, ...payload } : payload)
++        }
++        try {
++            const ret = method(...args)
++            if (ret instanceof Promise)
++                ret.then(
++                    result => respond({ result: result ?? null }),
++                    error => respond({ error: getErrorStack(error).slice(0, 1024) }),
++                )
++            else respond({ result: ret ?? null })
++        } catch (error) {
++            respond({ error: getErrorStack(error).slice(0, 1024) })
++        }
++    }
++}
++
++function _returnJSCall(payload: object) {
++    callNativeMethodSync(CallableReturnNativeMethodName, [payload])
++}
++
++RN$registerCallableModule(
++    CallableModuleName,
++    () =>
++        new Proxy(ExposedJSMethods, {
++            get(target, prop: string | symbol) {
++                if (typeof prop !== 'string' || !Object.prototype.hasOwnProperty.call(target, prop))
++                    return (...incomingArgs: any[]) => {
++                        const args = incomingArgs.slice()
++                        const requestId = takeResponseId(args)
++                        _returnJSCall(
++                            requestId
++                                ? { requestId, error: 'JavaScript bridge method is not registered.' }
++                                : { error: 'JavaScript bridge method is not registered.' },
++                        )
++                    }
++                return target[prop]
++            },
++            set() {
++                return false
++            },
++            defineProperty() {
++                return false
++            },
++            deleteProperty() {
++                return false
++            },
++        }),
++)
++
++export interface BridgeInfo {
++    name: string
++    version: number
++}
++
++export type MethodName = Extract<keyof NativeMethods, string>
++export type MethodArgs<T extends MethodName> = NativeMethods[T][0]
++export type MethodResult<T extends MethodName> = NativeMethods[T][1]
++
++export interface NativeMethods {
++    'valenced.info': [[], BridgeInfo]
++    [CallableReturnNativeMethodName]: [[payload: object], void]
++}
+--- a/bundle/lib/modules/tests/native.test.ts
++++ b/bundle/lib/modules/tests/native.test.ts
+@@ -34,6 +34,11 @@
+     registerJSMethod,
+ } = await import('../src/native')
+ 
++const responseMarker = (id = '0123456789abcdef0123456789abcdef') => ({
++    __valencedBridgeResponseId: id,
++})
++const callJS = (name: string, ...args: any[]) => callableModule![name]!(...args, responseMarker())
++
+ beforeEach(() => {
+     reply = () => ({ result: null })
+     payloads.length = 0
+@@ -43,7 +48,10 @@
+ const returned = () =>
+     payloads
+         .filter(p => p.valenced.method === 'valenced.__callableReturn')
+-        .map(p => p.valenced.args[0])
++        .map(p => {
++            const { requestId: _requestId, ...result } = p.valenced.args[0]
++            return result
++        })
+ 
+ describe('callNativeMethodSync', () => {
+     test('sends the method and arguments, and unwraps the result', () => {
+@@ -102,25 +110,32 @@
+ })
+ 
+ describe('registerJSMethod', () => {
+-    test('returns the result to native', () => {
++    test('returns the result to the matching native request', () => {
+         registerJSMethod('test.add', (a: number, b: number) => a + b)
+-        callableModule!()['test.add']!(1, 2)
++        callableModule!()['test.add']!(1, 2, responseMarker('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'))
+ 
+         expect(returned()).toEqual([{ result: 3 }])
++        expect(payloads.at(-1).valenced.args[0].requestId).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+     })
+ 
+     test('returns null for undefined results', () => {
+         registerJSMethod('test.void', () => {})
+-        callableModule!()['test.void']!()
++        callJS('test.void')
+ 
+         expect(returned()).toEqual([{ result: null }])
++    })
++
++    test('preserves legacy ordered response shape for hosts without correlation IDs', () => {
++        registerJSMethod('test.legacy', () => 'legacy')
++        callableModule!()['test.legacy']!()
++        expect(returned()).toEqual([{ result: 'legacy' }])
+     })
+ 
+     test('returns thrown errors to native', () => {
+         registerJSMethod('test.throws', () => {
+             throw new Error('boom')
+         })
+-        callableModule!()['test.throws']!()
++        callJS('test.throws')
+ 
+         expect(returned()[0].error).toContain('boom')
+     })
+@@ -128,25 +143,30 @@
+     test('returns after a promise settles', async () => {
+         const { promise, resolve } = Promise.withResolvers<string>()
+         registerJSMethod('test.async', () => promise)
+-        callableModule!()['test.async']!()
++        callJS('test.async')
+         expect(returned()).toEqual([])
+ 
+         resolve('done')
+         await vi.waitFor(() => expect(returned()).toEqual([{ result: 'done' }]))
+     })
+ 
+-    test('warns when overwriting a method', () => {
++    test('rejects duplicate and prototype-sensitive names', () => {
+         registerJSMethod('test.twice', () => {})
+-        registerJSMethod('test.twice', () => {})
+-
+-        expect(logs.join('\n')).toContain(
+-            'Overwriting existing registered JS method: test.twice',
++        expect(() => registerJSMethod('test.twice', () => {})).toThrow(
++            'already registered',
++        )
++        expect(() => registerJSMethod('test.__proto__.pollute', () => {})).toThrow(
++            'Invalid JavaScript bridge method name',
++        )
++        expect(() => registerJSMethod('constructor.prototype', () => {})).toThrow(
++            'Invalid JavaScript bridge method name',
+         )
+     })
+ 
+-    test('throws for unknown methods', () => {
+-        expect(() => callableModule!()['test.unknown']!()).toThrow(
+-            'JS method not found: test.unknown',
+-        )
++    test('returns an error for unknown methods without throwing across the bridge', () => {
++        callJS('test.unknown')
++        expect(returned()).toEqual([
++            { error: 'JavaScript bridge method is not registered.' },
++        ])
+     })
+ })

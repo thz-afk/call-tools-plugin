@@ -3,6 +3,7 @@ import {
 	hasOwn,
 	hostProp,
 	isDiscordSnowflake,
+	isSoundboardSoundId,
 	isRecord,
 	ownValue,
 	safeDisplayText,
@@ -36,6 +37,11 @@ export interface Settings {
 	ticketCategoryId: string
 	ticketCategoryName: string
 	ticketNotificationDurationSec: number
+	/** Automatically send this Soundboard sound after entering a voice channel. */
+	soundboardAutoPlay: boolean
+	soundboardSoundId: string
+	soundboardSoundName: string
+	soundboardSourceGuildId: string
 }
 
 export const DefaultSettings: Settings = {
@@ -52,6 +58,10 @@ export const DefaultSettings: Settings = {
 	ticketCategoryId: '',
 	ticketCategoryName: '',
 	ticketNotificationDurationSec: 8,
+	soundboardAutoPlay: false,
+	soundboardSoundId: '',
+	soundboardSoundName: '',
+	soundboardSourceGuildId: '',
 }
 
 let currentSettings: Settings = { ...DefaultSettings }
@@ -65,6 +75,7 @@ const SETTING_BOOLEAN_KEYS = [
 	'showSpeakingActivity',
 	'confirmBeforeRecord',
 	'ticketNotificationsEnabled',
+	'soundboardAutoPlay',
 ] as const
 
 /**
@@ -87,6 +98,31 @@ export function parseSettingsPatch(value: unknown): Partial<Settings> {
 		const categoryName = ownValue(value, 'ticketCategoryName')
 		if (typeof categoryName === 'string' && categoryName.length <= 256) {
 			parsed.ticketCategoryName = categoryName
+		}
+		const soundboardSoundId = ownValue(value, 'soundboardSoundId')
+		if (
+			soundboardSoundId === '' ||
+			isSoundboardSoundId(soundboardSoundId)
+		) {
+			parsed.soundboardSoundId = soundboardSoundId
+		}
+		const soundboardSoundName = ownValue(value, 'soundboardSoundName')
+		if (
+			soundboardSoundName === '' ||
+			(typeof soundboardSoundName === 'string' &&
+				soundboardSoundName.length <= 64)
+		) {
+			parsed.soundboardSoundName =
+				typeof soundboardSoundName === 'string'
+					? safeDisplayText(soundboardSoundName, 64)
+					: ''
+		}
+		const soundboardSourceGuildId = ownValue(value, 'soundboardSourceGuildId')
+		if (
+			soundboardSourceGuildId === '' ||
+			isDiscordSnowflake(soundboardSourceGuildId)
+		) {
+			parsed.soundboardSourceGuildId = soundboardSourceGuildId
 		}
 		const duration = ownValue(value, 'ticketNotificationDurationSec')
 		if (
@@ -381,6 +417,7 @@ export type RecorderUiState =
 	| 'idle'
 	| 'preparing'
 	| 'permission'
+	| 'waiting_audio'
 	| 'recording'
 	| 'stopping'
 	| 'saved'
@@ -462,6 +499,15 @@ export interface NativeStatus {
 	voiceCommunicationTrackCount?: number
 	unknownUsageTrackCount?: number
 	hasApplicationContext?: boolean
+	recoveryInProgress?: boolean
+	recoveredSessions?: number
+	recoveryError?: string
+	recoveryLastLocation?: string
+	recoverySegments?: number
+	recoveryBytes?: number
+	recoveryFailures?: string
+	lastRecoveryCheckpointNanos?: number
+	availableStorageBytes?: number
 	[key: string]: unknown
 }
 
@@ -477,6 +523,7 @@ const NATIVE_BOOLEAN_FIELDS = [
 	'fallbackCaptureMode',
 	'captureLocalMic',
 	'hasApplicationContext',
+	'recoveryInProgress',
 ] as const
 const NATIVE_NUMBER_FIELDS = [
 	'hookedMethods',
@@ -500,6 +547,11 @@ const NATIVE_NUMBER_FIELDS = [
 	'voiceCommunicationTrackCount',
 	'unknownUsageTrackCount',
 	'trackIdentityLimitDrops',
+	'recoveredSessions',
+	'recoverySegments',
+	'recoveryBytes',
+	'lastRecoveryCheckpointNanos',
+	'availableStorageBytes',
 ] as const
 
 function parseNativeMetricRows(
@@ -599,11 +651,17 @@ export function parseNativeStatus(value: unknown): NativeStatus {
 			throw new Error(`Campo nativo inválido: ${key}`)
 		parsed[key] = field
 	}
-	const discoveryError = ownValue(value, 'webRtcDiscoveryError')
-	if (discoveryError !== undefined) {
-		if (typeof discoveryError !== 'string' || discoveryError.length > 1024)
-			throw new Error('Campo nativo webRtcDiscoveryError inválido.')
-		parsed.webRtcDiscoveryError = safeDisplayText(discoveryError, 512)
+	for (const key of [
+		'webRtcDiscoveryError',
+		'recoveryError',
+		'recoveryLastLocation',
+		'recoveryFailures',
+	] as const) {
+		const field = ownValue(value, key)
+		if (field === undefined) continue
+		if (typeof field !== 'string' || field.length > 2048)
+			throw new Error(`Campo nativo inválido: ${key}`)
+		parsed[key] = safeDisplayText(field, 512)
 	}
 	for (const key of [
 		'trackInventory',
@@ -681,6 +739,7 @@ const RECORDER_STATES = new Set<RecorderUiState>([
 	'idle',
 	'preparing',
 	'permission',
+	'waiting_audio',
 	'recording',
 	'stopping',
 	'saved',
@@ -964,7 +1023,7 @@ export function recordSpeakingEvent(
 	atMs: unknown,
 ) {
 	const session = recorderUi.session
-	if (!session || recorderUi.state !== 'recording') return
+	if (!session || (recorderUi.state !== 'recording' && recorderUi.state !== 'waiting_audio')) return
 	if (
 		!isDiscordSnowflake(userId) ||
 		typeof speaking !== 'boolean' ||
@@ -1028,5 +1087,10 @@ declare module '@valenced/modules/native' {
 			NativeStopResult,
 		]
 		'dev.valenced.call-tools.recording.status': [[], NativeStatus]
+		'dev.valenced.call-tools.soundboard.preview': [
+			[soundId: string],
+			{ started?: boolean; error?: string },
+		]
+		'dev.valenced.call-tools.soundboard.stopPreview': [[], { stopped?: boolean }]
 	}
 }

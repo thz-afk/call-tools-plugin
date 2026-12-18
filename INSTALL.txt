@@ -4,7 +4,7 @@ CALL TOOLS 0.2.2 — INSTALAÇÃO PELO VALENCED
 2) Vá em Configurações > Plugins > Repositórios.
 3) Adicione a URL raw do índice deste repositório:
 
-   https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/index.json
+   https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/index.json
 
 4) Atualize o repositório.
 5) Procure "Call Tools" (0.2.2) e instale/atualize.

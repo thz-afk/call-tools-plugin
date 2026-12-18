@@ -1,4 +1,6 @@
-# Call Tools - plugin híbrido para Valenced (0.2.5)
+# Call Tools - plugin híbrido para Valenced (0.2.22 — hardening da cadeia de gravação/bridge)
+
+> **Estado desta entrega:** pacote de código-fonte para auditoria e testes. O `index.json` continua apontando para a versão publicada `0.2.17`; não existe artefato instalável `0.2.22` validado nesta entrega. Não altere o canal `latest` nem instale este source ZIP como se fosse um bundle compilado.
 
 Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
 
@@ -20,6 +22,9 @@ Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
    `s!warn <ID_DO_AUTOR>` (nunca o ID da mensagem).
 4. **Notificação de tickets** — ao criar um canal na categoria monitorada,
    mostra alerta clicável (duração configurável) que navega ao canal.
+5. **Soundboard** — escolhe um som, ouve a prévia local no Android e pode
+   transmiti-lo para todos na call pelo endpoint oficial do Discord; a reprodução
+   automática ao entrar em call também usa essa transmissão oficial.
 
 ## Instalar pelo repositório do Valenced
 
@@ -49,9 +54,13 @@ Plugin externo híbrido (JavaScript + Kotlin/Android) para o Valenced:
   (incluindo você), numa única base de relógio monotônica (`elapsedRealtimeNanos`).
 - Avise e obtenha o consentimento de quem está na call antes de gravar.
 
-Detalhes de engenharia e limites: `docs/AUDIT-0.2.2.md` e
-`docs/LIMITATIONS.md`. **A gravação em aparelho real ainda não foi
-validada** — ver a matriz pendente em `docs/TEST-REPORT.md`.
+A gravação mantém um diário PCM redundante em segmentos WAV curtos, com
+checkpoints sincronizados, CRC32 e recuperação de sessões interrompidas. O estado
+visual só muda para “gravando” depois do primeiro checkpoint confirmado. Os ZIPs
+de exportação têm limite de tamanho aplicado durante a escrita. Consulte
+`docs/CHANGELOG-0.2.20.md`, `docs/SECURITY-REVIEW-0.2.20.md` e
+`docs/TEST-REPORT-0.2.20.md`. **A captura em uma call real ainda depende de
+validação no dispositivo e da rota de áudio exposta pela versão do Discord.**
 
 ## Mover participantes
 
@@ -66,6 +75,21 @@ validada** — ver a matriz pendente em `docs/TEST-REPORT.md`.
 Cada pessoa gera uma requisição separada, em sequência, com rechecagem da
 call de origem, espera em `429` (uma nova tentativa) e parada em `403`.
 Exige `MOVE_MEMBERS` e conexão no destino; nada contorna permissões.
+
+## Soundboard: prévia local versus transmissão para a call
+
+Na seleção do som existem duas ações diferentes:
+
+- **Ouvir** usa o player local do Android; só você ouve a prévia.
+- **Tocar para todos na call** chama `POST /channels/{channel.id}/send-soundboard-sound` no canal de voz em que você está conectado. Quando o Discord aceita a operação, o efeito é enviado aos participantes pelo evento oficial de Voice Channel Effect.
+
+A transmissão depende de `SPEAK` e `USE_SOUNDBOARD`; sons externos também exigem `USE_EXTERNAL_SOUNDS`. O estado de voz não pode estar com mute, self-deaf ou suppress. Call Tools não altera nem contorna essas permissões. A reprodução automática ao entrar na call usa o mesmo endpoint e, portanto, fica sujeita às mesmas regras. **Atenção à política:** a regra atual do Discord proíbe automatizar contas pessoais fora dos fluxos OAuth2/Bot e pode resultar em encerramento da conta; auto-play usando a sessão do usuário pode ser enquadrado nessa proibição. A opção começa desligada; a alternativa de menor risco é tocar manualmente ou usar uma integração de bot autorizada. Consulte as recomendações de segurança antes de ativar.
+
+## Segurança
+
+Esta revisão trata dados de Discord e do armazenamento como entrada não confiável: IDs e nomes são validados por formato/limite; configurações aceitam apenas chaves conhecidas; tickets revalidam servidor/categoria/tipo/permissão no clique; e o player exportado usa JSON escapado para o contexto de `<script>`, CSP com nonce e `textContent` para texto externo. O gravador usa nomes gerados, caminhos confinados, rejeição de symlinks/aliases, arquivos criados exclusivamente, limites de tamanho e remoção de ZIP temporário parcial.
+
+**Limite de segurança do host:** o bridge JS→nativo do Valenced ainda usa um payload global sem identidade autenticada do plugin chamador. O patch de host incluído rejeita colisões de nomes e remove métodos no ciclo de vida, mas não impede que outro plugin executado no mesmo runtime tente chamar um método nativo conhecido. Trate plugins de terceiros como código privilegiado até o Valenced fornecer isolamento real de runtime/capacidades. Veja `docs/SECURITY-REVIEW-0.2.20.md` e `Valenced-Bridge-Hardening.patch`.
 
 ## Copiar warn
 
@@ -86,8 +110,8 @@ salvos na hora.
 
 Preferências no `jsonStorage` oficial (persistem entre aberturas):
 captura remota, observação do microfone local, sons não-vocais, avatares,
-atividade de fala, confirmação antes de gravar e o monitoramento de
-tickets. "Separar participantes" aparece **não suportado** com o motivo.
+atividade de fala, confirmação antes de gravar, reprodução automática do
+Soundboard e monitoramento de tickets. "Separar participantes" aparece **não suportado** com o motivo.
 
 O diagnóstico mostra versão JS/Kotlin, estado do capturador (hooks de
 sink/addSink/write/read), bytes por rota, trilhas inventariadas, pico/RMS,
@@ -107,7 +131,8 @@ npm run lint
 npm run build:js             # bundle via @valenced/plugin-cli
 ./scripts/test-native.ps1    # testes JVM de timeline/gaps
 ./scripts/build-native.ps1   # kotlinc + d8 -> plugin.jar (DEX)
-node scripts/package.mjs     # ZIP 0.2.5 + index.json (sha256/size)
+bash scripts/test-recovery-journal.sh # JVM: segmentação, CRC, header rasgado e SIGKILL/recuperação
+node scripts/package.mjs     # gera os artefatos locais de publicação (não rode sem validar o build)
 ```
 
 O workflow `.github/workflows/build.yml` reproduz isso no GitHub Actions.
@@ -130,3 +155,15 @@ A API/integração vendorizada em `plugins/call-tools/native-api/` possui licen�
 separada em [`LICENSE.valenced`](plugins/call-tools/native-api/LICENSE.valenced)
 (GPL-3.0). Bibliotecas `.jar` na pasta `lib/` continuam sujeitas às licenças
 de seus respectivos autores.
+
+
+## 0.2.21 — Discord Soundboard catalog integration
+
+The Soundboard picker reads the populated Discord `SoundboardStore` first and visibly labels partial catalog states; details and limitations are in `docs/CHANGELOG-0.2.21.md` and `docs/SECURITY-RECOMMENDATIONS-0.2.21.md`.
+
+
+## 0.2.22 — security-chain hardening (source only)
+
+- Recorder controller instances become permanently closed after native plugin abort, preventing a start/stop lifecycle race from reopening capture after teardown.
+- See `docs/SECURITY-CHAIN-0.2.22.md` for the end-to-end threat model, residual blockers, validation status, and release gates.
+- The complementary Valenced host patch is distributed separately; Call Tools alone cannot authenticate the identity of a JavaScript caller in the shared host runtime.

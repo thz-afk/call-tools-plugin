@@ -88,6 +88,7 @@ type DiscordStoreName =
 	| 'PermissionStore'
 	| 'GuildStore'
 	| 'SelectedChannelStore'
+	| 'SoundboardStore'
 
 const ALLOWED_DISCORD_STORES = new Set<DiscordStoreName>([
 	'AuthenticationStore',
@@ -99,6 +100,7 @@ const ALLOWED_DISCORD_STORES = new Set<DiscordStoreName>([
 	'PermissionStore',
 	'GuildStore',
 	'SelectedChannelStore',
+	'SoundboardStore',
 ])
 
 export function safeStore(name: DiscordStoreName): AnyRecord | undefined {
@@ -126,6 +128,19 @@ export function getChannelRecord(channelId: string): AnyRecord | undefined {
 			: undefined
 	} catch (error) {
 		reportBoundaryFailureOnce('channel-record', error)
+		return undefined
+	}
+}
+
+export function getCurrentVoiceChannelId(): string | undefined {
+	try {
+		const id = callHostMethod(
+			safeStore('SelectedChannelStore'),
+			'getVoiceChannelId',
+		)
+		return isDiscordSnowflake(id) ? id : undefined
+	} catch (error) {
+		reportBoundaryFailureOnce('selected-voice-channel', error)
 		return undefined
 	}
 }
@@ -501,6 +516,10 @@ interface HttpModule {
 			url: string
 			body?: unknown
 		}) => Promise<HttpResponse>
+		post: (options: {
+			url: string
+			body?: unknown
+		}) => Promise<HttpResponse>
 	}
 }
 
@@ -513,9 +532,10 @@ export function getHttp(): HttpModule | undefined {
 		const http = hostProp(module, 'HTTP')
 		const get = readHostMethod(http, 'get')
 		const patch = readHostMethod(http, 'patch')
+		const post = readHostMethod(http, 'post')
 		if (!get || !patch) return undefined
-		// Cache only the two fixed API operations used by this plugin; never
-		// expose arbitrary method-name dispatch from a module object.
+		// Cache only the fixed GET/PATCH/POST operations used by this plugin;
+		// never expose arbitrary method-name dispatch from a module object.
 		cachedHttp = {
 			HTTP: {
 				get: options =>
@@ -526,6 +546,12 @@ export function getHttp(): HttpModule | undefined {
 					Reflect.apply(patch, http, [
 						options,
 					]) as Promise<HttpResponse>,
+				post: options => {
+					if (!post) throw new Error('Discord HTTP POST is unavailable')
+					return Reflect.apply(post, http, [
+						options,
+					]) as Promise<HttpResponse>
+				},
 			},
 		}
 	} catch (error) {

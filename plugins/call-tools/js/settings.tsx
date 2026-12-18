@@ -7,6 +7,12 @@ import { copyText, getGuildCategories, getGuildName, toast } from './discord'
 import { buildDiagnosticsText } from './pure/format'
 import { isDiscordSnowflake, safeDisplayText } from './pure/validation'
 import {
+	getAvailableSoundboardSounds,
+	broadcastSoundboardSoundInCurrentCall,
+	previewSoundboardSound,
+} from './soundboard'
+import type { SoundboardCatalog, SoundboardSound } from './soundboard'
+import {
 	addDiagnosticError,
 	getDiagnosticsSnapshot,
 	normalizeSettings,
@@ -48,6 +54,11 @@ export default function SettingsComponent({
 		Array<{ id: string; name: string }>
 	>([])
 	const [loadingCategories, setLoadingCategories] = useState(false)
+	const [soundboardSounds, setSoundboardSounds] = useState<SoundboardSound[]>([])
+	const [loadingSoundboard, setLoadingSoundboard] = useState(false)
+	const [soundboardError, setSoundboardError] = useState('')
+	const [soundboardCatalog, setSoundboardCatalog] = useState<Pick<SoundboardCatalog, 'source' | 'complete'> | null>(null)
+	const [broadcastingSound, setBroadcastingSound] = useState(false)
 
 	useEffect(() => subscribeDiagnostics(setSnapshot), [])
 
@@ -135,6 +146,89 @@ export default function SettingsComponent({
 		void set('ticketNotificationDurationSec', next)
 	}
 
+	const loadSoundboard = async () => {
+		setLoadingSoundboard(true)
+		setSoundboardError('')
+		try {
+			const catalog = await getAvailableSoundboardSounds(true)
+			setSoundboardSounds(catalog.sounds)
+			setSoundboardCatalog({ source: catalog.source, complete: catalog.complete })
+			if (!catalog.sounds.length) {
+				setSoundboardError(
+					'O Discord não retornou sons disponíveis. Abra o Soundboard no cliente ou entre no servidor desejado e atualize a lista.',
+				)
+			}
+		} catch (error) {
+			addDiagnosticError('Carregar Soundboard', error)
+			setSoundboardError(
+				error instanceof Error
+					? safeDisplayText(error.message, 180)
+					: 'Não foi possível carregar os sons do Soundboard.',
+			)
+		} finally {
+			setLoadingSoundboard(false)
+		}
+	}
+
+	const selectSoundboardSound = async (sound: SoundboardSound) => {
+		const patch = parseSettingsPatch({
+			soundboardSoundId: sound.id,
+			soundboardSoundName: sound.name,
+			soundboardSourceGuildId: sound.sourceGuildId,
+		})
+		if (!patch.soundboardSoundId) {
+			toast('O som selecionado não passou na validação.', 'critical')
+			return
+		}
+		try {
+			await jsonStorage.set(patch)
+			toast(`Som “${sound.name}” salvo.`, 'success')
+		} catch (error) {
+			addDiagnosticError('Salvar som do Soundboard', error)
+			toast('Não foi possível salvar o som selecionado.', 'critical')
+		}
+	}
+
+	const previewSound = async (sound: SoundboardSound) => {
+		try {
+			await previewSoundboardSound(sound.id)
+			toast(`Prévia local: ${sound.name}`, 'success')
+		} catch (error) {
+			addDiagnosticError('Prévia do Soundboard', error)
+			toast(
+				error instanceof Error
+					? safeDisplayText(error.message, 150)
+					: 'A prévia local não está disponível neste dispositivo.',
+				'critical',
+			)
+		}
+	}
+
+	const broadcastSelectedSound = async () => {
+		if (!stored.soundboardSoundId) {
+			toast('Selecione um som antes de transmitir.', 'critical')
+			return
+		}
+		setBroadcastingSound(true)
+		try {
+			await broadcastSoundboardSoundInCurrentCall(
+				stored.soundboardSoundId,
+				stored.soundboardSourceGuildId,
+			)
+			toast('Som transmitido para a call: os participantes podem ouvi-lo.', 'success')
+		} catch (error) {
+			addDiagnosticError('Transmitir Soundboard na call', error)
+			toast(
+				error instanceof Error
+					? safeDisplayText(error.message, 180)
+					: 'O Discord não autorizou a transmissão do som.',
+				'critical',
+			)
+		} finally {
+			setBroadcastingSound(false)
+		}
+	}
+
 	const excludedCount = stored.excludedParticipantIds?.length ?? 0
 	const guildName = stored.ticketGuildId
 		? getGuildName(stored.ticketGuildId)
@@ -144,6 +238,133 @@ export default function SettingsComponent({
 		<Page>
 			<ScrollView>
 				<Stack spacing={24}>
+					<TableRowGroup title="Soundboard automático">
+						<TableSwitchRow
+							label="Tocar som ao entrar em uma call"
+							subLabel={
+								stored.soundboardSoundId
+									? `Som selecionado: ${stored.soundboardSoundName || stored.soundboardSoundId}`
+									: 'Escolha um som antes de ativar a reprodução automática'
+							}
+							value={stored.soundboardAutoPlay}
+							onValueChange={value => {
+								if (value && !stored.soundboardSoundId) {
+									toast('Escolha um som do Soundboard primeiro.', 'critical')
+									return
+								}
+								void set('soundboardAutoPlay', value)
+							}}
+						/>
+						<Text style={{ color: '#faa61a', fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 }}>
+							A reprodução automática envia ações pela sessão da sua conta. A política do Discord proíbe automatizar contas pessoais fora dos fluxos OAuth2/Bot; esse modo pode gerar risco de conta. A opção começa desligada. A transmissão manual exige seu toque.
+						</Text>
+						<TableRow
+							label="Som selecionado"
+							subLabel={
+								stored.soundboardSoundId
+									? `${stored.soundboardSoundName || 'Som do Soundboard'} · ${stored.soundboardSourceGuildId ? 'servidor' : 'som padrão'}`
+									: 'Nenhum som selecionado'
+							}
+						/>
+						<View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Transmitir o som selecionado para todos na call"
+								onPress={() => void broadcastSelectedSound()}
+								disabled={broadcastingSound || !stored.soundboardSoundId}
+								style={{ minHeight: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#3ba55d', opacity: broadcastingSound || !stored.soundboardSoundId ? 0.55 : 1 }}
+							>
+								<Text style={{ color: '#fff', fontWeight: '700' as const }}>
+									{broadcastingSound ? 'Transmitindo...' : 'Tocar para todos na call'}
+								</Text>
+							</Pressable>
+						</View>
+						<View
+							style={{
+								paddingHorizontal: 16,
+								paddingBottom: 8,
+								gap: 8,
+							}}
+						>
+							<Text style={{ color: '#b5bac1', fontSize: 12 }}>
+								‘Ouvir’ é uma prévia local; ‘Tocar na call’ transmite para os participantes. A lista prioriza o catálogo interno do próprio Discord e, quando ele ainda não carregou todos os sons, complementa com os sons padrão e do servidor atual.
+							</Text>
+							{soundboardCatalog ? (
+								<Text style={{ color: soundboardCatalog.complete ? '#3ba55d' : '#faa61a', fontSize: 11 }}>
+									{soundboardCatalog.complete ? 'Catálogo completo do Soundboard do Discord.' : soundboardCatalog.source === 'discord-store' ? 'Catálogo parcial carregado pelo próprio Discord; o restante ainda não foi confirmado pelo cliente.' : 'Fallback da API: sons padrão e do servidor atual; o catálogo completo do cliente não está disponível.'}
+								</Text>
+							) : null}
+							<Pressable
+								accessibilityRole="button"
+								onPress={() => void loadSoundboard()}
+								disabled={loadingSoundboard}
+								style={{
+									minHeight: 42,
+									borderRadius: 10,
+									alignItems: 'center',
+									justifyContent: 'center',
+									backgroundColor: '#41444b',
+									opacity: loadingSoundboard ? 0.6 : 1,
+								}}
+							>
+								<Text style={{ color: '#f2f3f5', fontWeight: '700' as const }}>
+									{loadingSoundboard ? 'Carregando sons...' : 'Carregar / atualizar sons'}
+								</Text>
+							</Pressable>
+							{soundboardError ? (
+								<Text style={{ color: '#ed4245', fontSize: 12 }}>
+									{soundboardError}
+								</Text>
+							) : null}
+						</View>
+						{soundboardSounds.map(sound => {
+							const selected = stored.soundboardSoundId === sound.id
+							return (
+								<View
+									key={sound.id}
+									style={{
+										paddingHorizontal: 16,
+										paddingVertical: 8,
+										flexDirection: 'row',
+										alignItems: 'center',
+										gap: 8,
+									}}
+								>
+									<Pressable
+										accessibilityRole="button"
+										accessibilityLabel={`Selecionar som ${sound.name}`}
+										onPress={() => void selectSoundboardSound(sound)}
+										style={{ flex: 1, minHeight: 42, justifyContent: 'center' }}
+									>
+										<Text style={{ color: '#f2f3f5', fontWeight: '700' as const }}>
+											{selected ? '✓ ' : ''}{sound.name}
+										</Text>
+										<Text style={{ color: '#b5bac1', fontSize: 11 }}>
+											{sound.sourceGuildId ? (getGuildName(sound.sourceGuildId) || 'Som de servidor') : 'Som padrão do Discord'}
+										</Text>
+									</Pressable>
+									<Pressable
+										accessibilityRole="button"
+										accessibilityLabel={`Ouvir prévia local de ${sound.name}`}
+										onPress={() => void previewSound(sound)}
+										style={{
+											minWidth: 76,
+											minHeight: 38,
+											borderRadius: 9,
+											alignItems: 'center',
+											justifyContent: 'center',
+											backgroundColor: '#5865f2',
+										}}
+									>
+										<Text style={{ color: '#fff', fontWeight: '700' as const }}>
+											Ouvir
+										</Text>
+									</Pressable>
+								</View>
+							)
+						})}
+					</TableRowGroup>
+
 					<TableRowGroup title="Gravação de chamada">
 						<TableSwitchRow
 							label="Capturar áudio remoto"

@@ -12,7 +12,7 @@
       },
       "versions": {
         "0.1.1": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.1.1.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.1.1.zip",
           "sha256": "e47059157df0c2718f4d5d193e73cf7d7ae77a8b35ee4fe2329c108e8ab1e573",
           "size": 9550,
           "dependencies": {
@@ -25,7 +25,7 @@
           }
         },
         "0.2.0": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.0.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.0.zip",
           "sha256": "1aa879a09a4389428160176f48d8124da380cca9df919e510bd43e1cc06fd92c",
           "size": 82712,
           "dependencies": {
@@ -38,7 +38,7 @@
           }
         },
         "0.2.2": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.2.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.2.zip",
           "sha256": "0acd046a460339f2152ababfbded16e1456848fbb27706c3df3325f3b795f2fb",
           "size": 138945,
           "dependencies": {
@@ -51,7 +51,7 @@
           }
         },
         "0.2.3": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.3.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.3.zip",
           "sha256": "c3c8e572f3b1d6903dc226ae4bb7a2fe159848d763c661e24f4b0033996e6b23",
           "size": 142306,
           "dependencies": {
@@ -64,7 +64,7 @@
           }
         },
         "0.2.5": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.5.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.5.zip",
           "sha256": "1a62b930a348647f56e5d5335174e7987af10b49e741c9f0ffa9b3010aa24581",
           "size": 146961,
           "dependencies": {
@@ -77,7 +77,7 @@
           }
         },
         "0.2.6": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.6.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.6.zip",
           "sha256": "3f19afd630093ac260e8fee0d612839c9a714af57a3d16c80b475b7551da7a70",
           "size": 147394,
           "dependencies": {
@@ -90,7 +90,7 @@
           }
         },
         "0.2.7": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.7.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.7.zip",
           "sha256": "2c10f039fa0a56bcbcde9e87099fefb949c47e5b9c27640887fc63d7ab677029",
           "size": 148018,
           "dependencies": {
@@ -103,7 +103,7 @@
           }
         },
         "0.2.8": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.8.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.8.zip",
           "sha256": "72d44d689f7df6fa5b446cec01a3d3b30430b9ce80564be451f05530cd9b561f",
           "size": 153393,
           "dependencies": {
@@ -116,7 +116,7 @@
           }
         },
         "0.2.9": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.9.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.9.zip",
           "sha256": "950826f7ec527d257e8a6f5c9227fcfe6d02888ffb028737a5c7dda3573a8753",
           "size": 153418,
           "dependencies": {
@@ -129,7 +129,7 @@
           }
         },
         "0.2.10": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.10.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.10.zip",
           "sha256": "5203dcd3c5371253e679da6dada36fc23c4cd1ee9b91b42ed525b024f14a4f07",
           "size": 154047,
           "dependencies": {
@@ -142,7 +142,7 @@
           }
         },
         "0.2.11": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.11.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.11.zip",
           "sha256": "e35cba01098b6214e3d5084a2cbd70332573e411417a023a0d8bbc606d96f7bf",
           "size": 153891,
           "dependencies": {
@@ -155,7 +155,7 @@
           }
         },
         "0.2.12": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.12.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.12.zip",
           "sha256": "19f76160785cbfa58b828c97807ee42f88346c4901b0390b9916c09c3ece3aa6",
           "size": 154280,
           "dependencies": {
@@ -168,7 +168,7 @@
           }
         },
         "0.2.13": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.13.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.13.zip",
           "sha256": "3e04bed991c4990952abed395e788943893cc2d5afd1c80643531e635fab50a8",
           "size": 154253,
           "dependencies": {
@@ -181,7 +181,7 @@
           }
         },
         "0.2.14": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.14.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.14.zip",
           "sha256": "c331831a9b43cb6b8b0c747fcba77d35982aa31c1bdf4d663ff816ad3f3546ab",
           "size": 154236,
           "dependencies": {
@@ -194,7 +194,7 @@
           }
         },
         "0.2.15": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.15.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.15.zip",
           "sha256": "8a3ede6c4619e398f7c81423642f29dbc4d3397a43a3d908b975751b1b311f8a",
           "size": 154072,
           "dependencies": {
@@ -207,7 +207,7 @@
           }
         },
         "0.2.16": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.16.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.16.zip",
           "sha256": "64418cd20e6b9684f5a28a3dd75200dfef775bf10468dbc7f683f6f8e38b3adf",
           "size": 154175,
           "dependencies": {
@@ -220,7 +220,7 @@
           }
         },
         "0.2.17": {
-          "url": "https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/Call-Tools-Plugin-0.2.17.zip",
+          "url": "https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/Call-Tools-Plugin-0.2.17.zip",
           "sha256": "11fab00e49049aabaa84be9d4ee34edd6616750a3063d53e26d6dcf61ce091e8",
           "size": 193097,
           "dependencies": {

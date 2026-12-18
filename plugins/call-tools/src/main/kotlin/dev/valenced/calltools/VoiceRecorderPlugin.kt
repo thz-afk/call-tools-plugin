@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -45,12 +46,18 @@ private const val PLUGIN_ID = "dev.valenced.call-tools"
 private const val PENDING_WRITE_KEY = "dev.valenced.call-tools.pending-write"
 // Existing 3 GiB per-track ceiling also applies as a shared per-session quota.
 private const val MAX_RECORDING_BYTES = 3L * 1024L * 1024L * 1024L
+private const val MAX_EXPORT_ARCHIVE_BYTES = MAX_RECORDING_BYTES * 4L
 private const val MAX_METADATA_CHARS = 16 * 1024 * 1024
 private const val MAX_METADATA_DEPTH = 16
 // Each independent sink owns a writer thread. Cap each capture-source family at
 // 32 writers; the offline player can still read older exports with more tracks.
 private const val MAX_AUDIO_TRACK_IDENTITIES = 32
 private const val MAX_PENDING_AUDIO_BYTES_PER_FAMILY = 8L * 1024L * 1024L
+private const val MAX_DISCORD_SNOWFLAKE = "18446744073709551615"
+
+private fun isValidSoundboardId(value: String): Boolean =
+    value.matches(Regex("^[1-9][0-9]{0,19}$")) &&
+        (value.length < 20 || value <= MAX_DISCORD_SNOWFLAKE)
 
 /** Returns normalized JSON plus a bounded warning when bridge metadata is unusable. */
 private fun parseRecordingMetadata(raw: String): Pair<JSONObject, String?> {
@@ -110,8 +117,14 @@ val callToolsNativePlugin = plugin {
     var controller: VoiceRecorderController? = null
     val unhooks = mutableListOf<XC_MethodHook.Unhook>()
     var webRtcObserver: WebRtcAudioObserver? = null
+    var soundboardPreview: MediaPlayer? = null
+    val soundboardHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    // Valenced's current bridge registry is process-global and does not unregister
+    // methods per plugin. Gate every entry point so stale handlers fail closed after stop.
+    val nativePluginActive = AtomicBoolean(false)
 
     start {
+        nativePluginActive.set(true)
         val activeController = VoiceRecorderController(storageDir)
         controller = activeController
         var hookFailures = 0
@@ -190,10 +203,12 @@ val callToolsNativePlugin = plugin {
         log.i("Call Tools recorder attached ${readMethods.size - readHookFailures} AudioRecord.read overloads; $readHookFailures failed")
 
         registerNativeMethod("$PLUGIN_ID.recording.clock") {
+            check(nativePluginActive.get()) { "Call Tools native plugin is stopped." }
             android.os.SystemClock.elapsedRealtimeNanos()
         }
 
         registerNativeMethod("$PLUGIN_ID.recording.start") { args ->
+            check(nativePluginActive.get()) { "Call Tools native plugin is stopped." }
             require(args.size == 3 && args.all { it is Boolean }) {
                 "recording.start requires exactly three boolean arguments; capture was not started."
             }
@@ -205,6 +220,7 @@ val callToolsNativePlugin = plugin {
         }
 
         registerNativeAsyncMethod("$PLUGIN_ID.recording.stop") { args ->
+            check(nativePluginActive.get()) { "Call Tools native plugin is stopped." }
             // Stop remains available even when a caller sends malformed metadata;
             // malformed bridge input is discarded and explicitly marked in export.
             val metadata = if (args.size == 1 && args[0] is String) {
@@ -216,11 +232,81 @@ val callToolsNativePlugin = plugin {
         }
 
         registerNativeMethod("$PLUGIN_ID.recording.status") {
+            check(nativePluginActive.get()) { "Call Tools native plugin is stopped." }
             activeController.status()
+        }
+
+        registerNativeMethod("$PLUGIN_ID.soundboard.preview") { args ->
+            check(nativePluginActive.get()) { "Call Tools native plugin is stopped." }
+            require(args.size == 1 && args[0] is String) {
+                "soundboard.preview requires one sound ID."
+            }
+            val soundId = args[0] as String
+            require(isValidSoundboardId(soundId)) {
+                "Invalid Soundboard sound ID."
+            }
+            val accepted = soundboardHandler.post {
+                runCatching {
+                    soundboardPreview?.let { old ->
+                        runCatching { old.stop() }
+                        runCatching { old.release() }
+                    }
+                    val player = MediaPlayer()
+                    soundboardPreview = player
+                    player.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    player.setDataSource("https://cdn.discordapp.com/soundboard-sounds/$soundId")
+                    player.setOnPreparedListener { prepared ->
+                        runCatching { prepared.start() }
+                            .onFailure { log.w("Soundboard preview playback failed", it) }
+                    }
+                    player.setOnCompletionListener { completed ->
+                        runCatching { completed.release() }
+                        if (soundboardPreview === completed) soundboardPreview = null
+                    }
+                    player.setOnErrorListener { failed, what, extra ->
+                        log.w("Soundboard preview failed (what=$what, extra=$extra)")
+                        runCatching { failed.release() }
+                        if (soundboardPreview === failed) soundboardPreview = null
+                        true
+                    }
+                    player.prepareAsync()
+                }.onFailure { error ->
+                    log.w("Could not prepare Soundboard preview", error)
+                    soundboardPreview?.let { runCatching { it.release() } }
+                    soundboardPreview = null
+                }
+            }
+            mapOf("started" to accepted)
+        }
+
+        registerNativeMethod("$PLUGIN_ID.soundboard.stopPreview") {
+            check(nativePluginActive.get()) { "Call Tools native plugin is stopped." }
+            val accepted = soundboardHandler.post {
+                soundboardPreview?.let { player ->
+                    runCatching { player.stop() }
+                    runCatching { player.release() }
+                }
+                soundboardPreview = null
+            }
+            mapOf("stopped" to accepted)
         }
     }
 
     stop {
+        // Disable bridge entry points before tearing down captures/hooks.
+        nativePluginActive.set(false)
+        soundboardHandler.post {
+            soundboardPreview?.let { player ->
+                runCatching { player.stop() }
+                runCatching { player.release() }
+            }
+            soundboardPreview = null
+        }
         runCatching { controller?.abort() }
         // The WebRTC observer discovers and installs sink callbacks after startup. Remove those
         // dynamic hooks too; the startup list alone does not contain callbacks added later.
@@ -301,6 +387,9 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     @Volatile private var captureCallAudio = true
     private val lock = Any()
     private val identityLock = Any()
+    // A controller instance is single-lifecycle. Once aborted it can never be reopened;
+    // plugin restart creates a new controller instance.
+    private val closed = AtomicBoolean(false)
     private val trackInventory = ConcurrentHashMap<Int, AudioTrackObservation>()
     private val additionalTrackSessions = ConcurrentHashMap<Int, AudioRecordingSession>()
     private val webRtcSessions = ConcurrentHashMap<Int, AudioRecordingSession>()
@@ -317,6 +406,12 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     @Volatile private var webRtcSinkMethodHooks = 0
     @Volatile private var webRtcDiscoveryError = ""
     @Volatile private var recordingDirectory: File? = null
+    private val recoveryLock = Any()
+    @Volatile private var recoveryStarted = false
+    @Volatile private var recoveryInProgress = false
+    @Volatile private var recoveredSessions = 0
+    @Volatile private var recoveryError = ""
+    @Volatile private var recoveryLastLocation = ""
 
     /** One writer per observed identity, bounded to the offline player's supported track count. */
     private fun <V : Any> boundedTrack(
@@ -334,7 +429,29 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun setContext(context: Context) {
-        appContext = context
+        if (closed.get()) return
+        appContext = context.applicationContext
+        scheduleInterruptedSessionRecovery(context.applicationContext)
+    }
+
+    private fun scheduleInterruptedSessionRecovery(context: Context) {
+        synchronized(recoveryLock) {
+            if (recoveryStarted) return
+            recoveryStarted = true
+            recoveryInProgress = true
+        }
+        Thread({
+            try {
+                recoveredSessions += recoverInterruptedSessions(context)
+            } catch (error: Throwable) {
+                recoveryError = error.message ?: error.javaClass.simpleName
+            } finally {
+                recoveryInProgress = false
+            }
+        }, "ValencedCallRecovery").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     /**
@@ -352,6 +469,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         }.getOrNull()
         if (resolved != null) {
             appContext = resolved.applicationContext
+            scheduleInterruptedSessionRecovery(resolved.applicationContext)
         }
         return appContext
     }
@@ -381,6 +499,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         channels: Int,
         frames: Int,
     ) {
+        if (closed.get()) return
         val active = session ?: return
         if (!active.isActive || !captureCallAudio) return
         if (sampleRate !in 8_000..192_000 || channels !in 1..8 || frames <= 0) return
@@ -420,7 +539,9 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun start(includeNonVoice: Boolean, captureAudio: Boolean, captureLocalMic: Boolean): Map<String, Any> = synchronized(lock) {
+        check(!closed.get()) { "This recorder instance has been stopped; create a new controller before recording." }
         check(resolveAppContext() != null) { "Discord application context is not ready yet." }
+        check(!recoveryInProgress) { "O Call Tools ainda está recuperando gravações interrompidas; tente novamente em instantes." }
         check(session == null) { "A recording is already active." }
         check(hookedMethods > 0 || webRtcSinkMethodHooks > 0 || (captureLocalMic && microphoneReadHooks > 0)) {
             "Nenhum callback de áudio pronto para captura foi conectado. AudioTrack.addSink isolado não conta como captura: ainda falta observar onData, AudioTrack.write ou AudioRecord.read."
@@ -431,10 +552,16 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         val timestamp = System.currentTimeMillis()
         val startedElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
         val sessionSuffix = UUID.randomUUID().toString().replace("-", "").take(8)
-        val dir = File(pluginStorage, "recordings/session-$timestamp-$sessionSuffix").apply {
-            if (!exists() && !mkdirs()) error("Could not create the recording directory.")
+        val recordingsRoot = File(pluginStorage, "recordings")
+        requireChildPath(recordingsRoot, pluginStorage)
+        check(recordingsRoot.isDirectory || recordingsRoot.mkdirs()) {
+            "Could not create the recording directory."
         }
-        requireChildPath(dir, pluginStorage)
+        requireChildPath(recordingsRoot, pluginStorage)
+        val dir = File(recordingsRoot, "session-$timestamp-$sessionSuffix")
+        requireChildPath(dir, recordingsRoot)
+        check(dir.mkdir()) { "Could not create a unique recording session directory." }
+        requireChildPath(dir, recordingsRoot)
         recordingDirectory = dir
         // Each source family is bounded by the existing 3 GiB per-file ceiling.
         // Separate budgets avoid silent/mixed fallback streams starving preferred WebRTC.
@@ -480,6 +607,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun prepareWrite(track: AudioTrack, args: Array<Any?>): PendingWrite? {
+        if (closed.get()) return null
         val active = session ?: return null
         if (!active.isActive || !captureCallAudio) return null
 
@@ -605,7 +733,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun commitWrite(pending: PendingWrite, writtenElements: Int) {
-        if (writtenElements <= 0) return
+        if (closed.get() || writtenElements <= 0) return
         val active = session ?: return
         val byteCount = (writtenElements.toLong() * pending.resultBytesNumerator / pending.resultDivisor)
             .coerceAtMost(pending.pcm16.size.toLong())
@@ -635,6 +763,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
      * This does not open a second microphone and does not alter the buffer/result returned to Discord.
      */
     fun captureMicrophoneRead(record: AudioRecord, args: Array<Any?>, readElements: Int) {
+        if (closed.get()) return
         val active = microphoneSession ?: return
         if (!active.isActive || !captureLocalMicrophone || readElements <= 0) return
 
@@ -734,6 +863,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun finish(metadataText: String): Map<String, Any> = synchronized(lock) {
+        check(!closed.get()) { "This recorder instance has been stopped." }
         val active = session ?: error("There is no active recording.")
         // Bound size and nesting before JSONObject parses data crossing native IPC.
         // A malformed metadata payload must not prevent the audio writer from stopping.
@@ -830,12 +960,13 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(active.startedAt))
             val exportSuffix = UUID.randomUUID().toString().replace("-", "").take(8)
-            val mp4ExportDir = File(pluginStorage, "exports").apply {
-                check(exists() || mkdirs()) { "Could not create export directory." }
-            }
+            val mp4ExportDir = File(pluginStorage, "exports")
+            requireChildPath(mp4ExportDir, pluginStorage)
+            check(mp4ExportDir.isDirectory || mp4ExportDir.mkdirs()) { "Could not create export directory." }
             requireChildPath(mp4ExportDir, pluginStorage)
             val mp4File = File(mp4ExportDir, "Discord_Call_${stamp}_$exportSuffix.mp4")
             requireChildPath(mp4File, mp4ExportDir)
+            check(!mp4File.exists()) { "Refusing to overwrite an existing MP4 export." }
             audioFilesForVideo.forEach { input -> requireChildPath(input.file, pluginStorage) }
             val videoResult = runCatching {
                 check(selectedRemoteBytes > 0L && selectedRemoteFiles.any { it.exists() && it.length() > 44 }) {
@@ -925,6 +1056,7 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
     }
 
     fun abort() = synchronized(lock) {
+        if (!closed.compareAndSet(false, true)) return@synchronized
         val active = session
         val microphone = microphoneSession
         val extras = additionalTrackSessions.values.toList()
@@ -993,7 +1125,252 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
         "voiceCommunicationTrackCount" to trackInventory.values.count { it.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION },
         "unknownUsageTrackCount" to trackInventory.values.count { it.usage == AudioAttributes.USAGE_UNKNOWN },
         "hasApplicationContext" to (appContext != null),
+        "recoveryInProgress" to recoveryInProgress,
+        "recoveredSessions" to recoveredSessions,
+        "recoveryError" to recoveryError,
+        "recoveryLastLocation" to recoveryLastLocation,
+        "recoverySegments" to (
+            listOfNotNull(session, microphoneSession) +
+                additionalTrackSessions.values.toList() +
+                webRtcSessions.values.toList()
+            ).sumOf { it.recoverySegments },
+        "recoveryBytes" to (
+            listOfNotNull(session, microphoneSession) +
+                additionalTrackSessions.values.toList() +
+                webRtcSessions.values.toList()
+            ).sumOf { it.recoveryBytes },
+        "recoveryFailures" to (
+            listOfNotNull(session, microphoneSession) +
+                additionalTrackSessions.values.toList() +
+                webRtcSessions.values.toList()
+            ).mapNotNull { it.recoveryFailure }.distinct().joinToString(" | "),
+        "lastRecoveryCheckpointNanos" to (
+            listOfNotNull(session, microphoneSession) +
+                additionalTrackSessions.values.toList() +
+                webRtcSessions.values.toList()
+            ).map { it.recoveryLastCheckpointNanos }.maxOrNull() ?: 0L,
+        "availableStorageBytes" to pluginStorage.usableSpace,
     )
+
+    private fun recoverInterruptedSessions(context: Context): Int {
+        val recordingsRoot = File(pluginStorage, "recordings")
+        requireChildPath(recordingsRoot, pluginStorage)
+        if (!recordingsRoot.isDirectory) return 0
+        val sessionDirectories = recordingsRoot.listFiles()
+            ?.filter { candidate ->
+                candidate.name.matches(Regex("session-[0-9]{10,16}-[a-fA-F0-9]{8}")) &&
+                    runCatching {
+                        requireChildPath(candidate, recordingsRoot)
+                        candidate.isDirectory
+                    }.getOrDefault(false)
+            }
+            ?.sortedBy { it.name }
+            ?.take(128)
+            ?: return 0
+
+        var recoveredCount = 0
+        for (sessionDirectory in sessionDirectories) {
+            try {
+                requireChildPath(sessionDirectory, recordingsRoot)
+                val recoveredMarker = File(sessionDirectory, ".recovered")
+                requireChildPath(recoveredMarker, sessionDirectory)
+                if (recoveredMarker.isFile) continue
+                val segments = mutableListOf<RecoveredJournalSegment>()
+                val recoveryRoot = File(sessionDirectory, "recovery")
+                requireChildPath(recoveryRoot, sessionDirectory)
+                val trackDirectories = recoveryRoot.listFiles()
+                    ?.filter { candidate ->
+                        candidate.name.matches(Regex("[A-Za-z0-9_-]{1,80}")) &&
+                            runCatching {
+                                requireChildPath(candidate, recoveryRoot)
+                                candidate.isDirectory
+                            }.getOrDefault(false)
+                    }
+                    ?.sortedBy { it.name }
+                    ?.take(64)
+                    ?: emptyList()
+
+                for (trackDirectory in trackDirectories) {
+                    requireChildPath(trackDirectory, recoveryRoot)
+                    val candidates = trackDirectory.listFiles()
+                        ?.filter { candidate ->
+                            (candidate.name.endsWith(".part") || candidate.name.endsWith(".wav")) &&
+                                runCatching {
+                                    requireChildPath(candidate, trackDirectory)
+                                    candidate.isFile
+                                }.getOrDefault(false)
+                        }
+                        ?.sortedBy { it.name }
+                        ?.take(4096)
+                        ?: emptyList()
+                    for (candidate in candidates) {
+                        AudioRecoveryJournal.validateAndRepair(candidate, trackDirectory.name)
+                            ?.let(segments::add)
+                    }
+                }
+
+                // A completed primary WAV may exist if the process died after writer
+                // finalization but before the ZIP export. Use it only when its journal
+                // copy for that source is not already recoverable.
+                val journalTrackNames = segments.map { it.trackName }.toSet()
+                val primaryFiles = sessionDirectory.listFiles()
+                    ?.filter { candidate ->
+                        candidate.name.matches(Regex("[A-Za-z0-9_-]{1,80}\\.wav")) &&
+                            runCatching {
+                                requireChildPath(candidate, sessionDirectory)
+                                candidate.isFile
+                            }.getOrDefault(false)
+                    }
+                    ?.sortedBy { it.name }
+                    ?.take(64)
+                    ?: emptyList()
+                for (primary in primaryFiles) {
+                    val trackName = primary.name.removeSuffix(".wav")
+                    if (trackName in journalTrackNames) continue
+                    AudioRecoveryJournal.validateAndRepair(primary, trackName)
+                        ?.let(segments::add)
+                }
+
+                if (segments.isEmpty()) continue
+                val startedAt = sessionDirectory.name
+                    .removePrefix("session-")
+                    .substringBefore('-')
+                    .toLongOrNull()
+                    ?: sessionDirectory.lastModified()
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(startedAt))
+                val recoveryId = UUID.randomUUID().toString().replace("-", "").take(8)
+                val zipName = "Discord_Call_RECOVERED_${stamp}_${recoveryId}.zip"
+                val exportDirectory = File(pluginStorage, "exports")
+                requireChildPath(exportDirectory, pluginStorage)
+                check(exportDirectory.isDirectory || exportDirectory.mkdirs()) {
+                    "Could not create recovery export directory."
+                }
+                requireChildPath(exportDirectory, pluginStorage)
+                val temporaryZip = File(exportDirectory, zipName)
+                requireChildPath(temporaryZip, exportDirectory)
+                check(!temporaryZip.exists()) { "Refusing to overwrite an existing recovery archive." }
+                check(temporaryZip.createNewFile()) { "Could not exclusively create recovery archive." }
+                requireChildPath(temporaryZip, exportDirectory)
+
+                val audioTracks = JSONArray()
+                val integrity = JSONArray()
+                val archiveEntries = mutableListOf<Pair<RecoveredJournalSegment, String>>()
+                for (segment in segments.sortedWith(compareBy<RecoveredJournalSegment> { it.offsetMs }.thenBy { it.trackName }.thenBy { it.sequence })) {
+                    requireChildPath(segment.file, sessionDirectory)
+                    check(segment.file.isFile && segment.file.length() == 44L + segment.dataBytes) {
+                        "Recovered segment changed after validation."
+                    }
+                    val safeTrackName = segment.trackName.take(60)
+                    val archiveName = "recovered_${safeTrackName}_seg_${segment.sequence.coerceAtLeast(1).toString().padStart(5, '0')}.wav"
+                    check(archiveName.matches(Regex("[A-Za-z0-9_-]{1,96}\\.wav"))) {
+                        "Unsafe recovery archive entry."
+                    }
+                    archiveEntries += segment to archiveName
+                    val kind = when {
+                        segment.trackName.contains("microphone", ignoreCase = true) -> "local-microphone"
+                        segment.trackName.contains("webrtc", ignoreCase = true) -> "webrtc-remote"
+                        else -> "audiotrack-fallback"
+                    }
+                    audioTracks.put(JSONObject().apply {
+                        put("identity", segment.trackName)
+                        put("file", archiveName)
+                        put("kind", kind)
+                        put("capturedBytes", segment.dataBytes)
+                        put("firstChunkOffsetMs", segment.offsetMs)
+                        put("sampleRate", segment.sampleRate)
+                        put("channels", segment.channels)
+                    })
+                    integrity.put(JSONObject().apply {
+                        put("file", archiveName)
+                        put("bytes", segment.dataBytes)
+                        put("crc32", segment.crc32.toString(16))
+                        put("track", segment.trackName)
+                        put("sequence", segment.sequence)
+                    })
+                }
+
+                val totalBytes = segments.sumOf { it.dataBytes }
+                val metadata = JSONObject().apply {
+                    put("sessionId", sessionDirectory.name)
+                    put("startedAt", startedAt)
+                    put("recoveredAt", System.currentTimeMillis())
+                    put("recovered", true)
+                    put("recoveryNotice", "Esta gravação foi recuperada de uma sessão interrompida. O áudio posterior ao último checkpoint pode estar ausente.")
+                    put("audio", JSONObject().apply {
+                        put("file", archiveEntries.first().second)
+                        put("format", "PCM WAV segments")
+                        put("capturedBytes", totalBytes)
+                    })
+                    put("audioTracks", audioTracks)
+                    put("recoveryIntegrity", integrity)
+                    put("participants", JSONArray())
+                    put("speakingIntervals", JSONArray())
+                }
+                val playerHtml = buildPlayerHtml(metadata)
+                try {
+                    ZipOutputStream(BoundedOutputStream(FileOutputStream(temporaryZip), MAX_EXPORT_ARCHIVE_BYTES)).use { zip ->
+                    val usedNames = mutableSetOf<String>()
+                    for ((segment, archiveName) in archiveEntries) {
+                        requireChildPath(segment.file, sessionDirectory)
+                        check(segment.file.isFile && segment.file.length() == 44L + segment.dataBytes) {
+                            "Recovery segment changed after validation."
+                        }
+                        check(usedNames.add(archiveName)) { "Duplicate recovery archive entry." }
+                        zip.putNextEntry(ZipEntry(archiveName))
+                        FileInputStream(segment.file).use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    zip.putNextEntry(ZipEntry("session.json"))
+                    zip.write(metadata.toString(2).toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("index.html"))
+                    zip.write(playerHtml.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("README.txt"))
+                    zip.write(
+                        "Valenced Call Tools — gravação recuperada\n\nEsta sessão foi interrompida antes da exportação normal. Os segmentos WAV foram validados por cabeçalho RIFF e CRC32 e estão organizados em trilhas com offsets monotônicos. O conteúdo depois do último checkpoint pode não estar disponível. Participantes e eventos de fala não são reconstruídos quando a sessão JavaScript não chegou a persistir seus metadados.\n"
+                            .toByteArray(Charsets.UTF_8),
+                    )
+                    zip.closeEntry()
+                    }
+                } catch (error: Throwable) {
+                    runCatching {
+                        requireChildPath(temporaryZip, exportDirectory)
+                        temporaryZip.delete()
+                    }
+                    throw error
+                }
+                check(temporaryZip.isFile && temporaryZip.length() in 65..MAX_EXPORT_ARCHIVE_BYTES) {
+                    "Recovered archive is empty or exceeds its size limit."
+                }
+                val published = runCatching { publishToDownloads(context, temporaryZip, zipName) }
+                    .getOrElse { null to temporaryZip }
+                val outputFile = published.second ?: temporaryZip
+                val outputLocation = published.first?.toString() ?: outputFile.absolutePath
+                check(published.first != null || outputFile.isFile) {
+                    "Recovered archive could not be published."
+                }
+                requireChildPath(recoveredMarker, sessionDirectory)
+                recoveredMarker.writeText(
+                    "$zipName\n$outputLocation\n",
+                    Charsets.UTF_8,
+                )
+                if (published.first != null) runCatching {
+                    requireChildPath(temporaryZip, exportDirectory)
+                    temporaryZip.delete()
+                }
+                // Delete only the verified, canonical session directory; symlink aliases
+                // are rejected by requireChildPath before recursive deletion.
+                requireChildPath(sessionDirectory, recordingsRoot)
+                runCatching { sessionDirectory.deleteRecursively() }
+                recoveryLastLocation = outputLocation
+                recoveredCount++
+            } catch (error: Throwable) {
+                recoveryError = "${sessionDirectory.name}: ${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+        return recoveredCount
+    }
 }
 
 private fun pcm8ToPcm16(input: ByteArray): ByteArray {
@@ -1046,11 +1423,27 @@ private class AudioRecordingSession(
     private val dropped = AtomicLong(0)
     @Volatile private var writerError: String? = null
     private val incompatible = AtomicLong(0)
+    private val recoveryJournal = AudioRecoveryJournal(
+        directory,
+        audioFileName,
+        startElapsedRealtimeNanos,
+    )
+    @Volatile private var recoveryError: String? = null
     private val formatLock = Any()
     @Volatile private var audioSpec: AudioSpec? = null
     @Volatile private var selectedTrackIdentity: Int? = null
     val audioFile = File(directory, audioFileName)
     private val wavFile = audioFile
+    init {
+        require(audioFileName.matches(Regex("[A-Za-z0-9_-]{1,80}\\.wav"))) {
+            "Unsafe generated recording track name."
+        }
+        check(directory.isDirectory) { "Recording session directory is unavailable." }
+        requireChildPath(audioFile, directory)
+        check(!audioFile.exists()) { "Recording track already exists; refusing to overwrite it." }
+        check(audioFile.createNewFile()) { "Could not exclusively create the recording track file." }
+        requireChildPath(audioFile, directory)
+    }
     private val firstChunkElapsedNanos = AtomicLong(0)
     val audioOffsetMs: Long get() = TimelineMath.offsetMs(firstChunkElapsedNanos.get(), startElapsedRealtimeNanos)
     private val writer = Thread(::writeAudio, "ValencedVoiceRecorderWriter").apply {
@@ -1061,6 +1454,10 @@ private class AudioRecordingSession(
     val isActive: Boolean get() = active.get()
     val capturedBytes: Long get() = bytesWritten.get()
     val droppedChunks: Long get() = dropped.get()
+    val recoverySegments: Int get() = recoveryJournal.segmentCount
+    val recoveryBytes: Long get() = recoveryJournal.capturedBytes
+    val recoveryLastCheckpointNanos: Long get() = recoveryJournal.checkpointNanos
+    val recoveryFailure: String? get() = recoveryError
     val peakSample: Int get() = signalPeak.get().toInt()
     val rms: Double get() = if (signalSamples.get() == 0L) 0.0 else kotlin.math.sqrt(signalSumSquares.get().toDouble() / signalSamples.get().toDouble())
     // Require non-trivial PCM energy, not just a WAV header or zero-filled buffers.
@@ -1121,6 +1518,7 @@ private class AudioRecordingSession(
         var file: RandomAccessFile? = null
         var expectedNextNanos = 0L
         try {
+            requireChildPath(wavFile, directory)
             file = RandomAccessFile(wavFile, "rw")
             file.setLength(0)
             file.write(ByteArray(44))
@@ -1141,12 +1539,21 @@ private class AudioRecordingSession(
                         "O intervalo sem áudio excedeu o limite de tamanho da gravação."
                     }
                     val silenceBytes = gapFrames * frameBytes
-                    writeSilence(file, silenceBytes, frameBytes)
+                    writeSilence(file, silenceBytes, frameBytes, spec, expectedNextNanos)
                 }
 
                 check(bytesWritten.get() + data.size.toLong() <= MAX_RECORDING_BYTES) {
                     "A gravação ultrapassou o limite local de 3 GB."
                 }
+                if (recoveryError == null) {
+                    runCatching {
+                        recoveryJournal.append(data, spec, capturedAt)
+                    }.onFailure { error ->
+                        recoveryError = error.message ?: error.javaClass.simpleName
+                    }
+                }
+                // Commit the recovery copy first: if the primary WAV writer fails
+                // on this chunk, the independent journal may still retain it.
                 file.write(data)
                 bytesWritten.addAndGet(data.size.toLong())
                 // Audio is processed on the writer thread, never on Discord's real-time callback.
@@ -1176,6 +1583,7 @@ private class AudioRecordingSession(
             }
             val spec = audioSpec ?: AudioSpec(48_000, 2)
             writeWavHeader(file, bytesWritten.get(), spec)
+            file.fd.sync()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (error: Throwable) {
@@ -1190,11 +1598,20 @@ private class AudioRecordingSession(
                     sessionBudget.release(data.size.toLong())
                 }
             }
+            runCatching { recoveryJournal.finish() }.onFailure { error ->
+                if (recoveryError == null) recoveryError = error.message ?: error.javaClass.simpleName
+            }
             runCatching { file?.close() }
         }
     }
 
-    private fun writeSilence(file: RandomAccessFile, byteCount: Long, frameBytes: Int) {
+    private fun writeSilence(
+        file: RandomAccessFile,
+        byteCount: Long,
+        frameBytes: Int,
+        spec: AudioSpec,
+        firstAtNanos: Long,
+    ) {
         if (byteCount <= 0L) return
         check(bytesWritten.get() + byteCount <= MAX_RECORDING_BYTES) {
             "A linha temporal excedeu o limite local de 3 GB ao preservar um intervalo sem áudio."
@@ -1206,10 +1623,20 @@ private class AudioRecordingSession(
         val alignedBlockSize = rawBlockSize - rawBlockSize % frameBytes
         val block = ByteArray(alignedBlockSize.coerceAtLeast(frameBytes))
         var remaining = byteCount
+        var nextAtNanos = firstAtNanos
         while (remaining > 0L) {
             val count = minOf(remaining, block.size.toLong()).toInt()
+            if (recoveryError == null) {
+                runCatching {
+                    val silence = if (count == block.size) block else block.copyOf(count)
+                    recoveryJournal.append(silence, spec, nextAtNanos)
+                }.onFailure { error ->
+                    recoveryError = error.message ?: error.javaClass.simpleName
+                }
+            }
             file.write(block, 0, count)
             bytesWritten.addAndGet(count.toLong())
+            nextAtNanos += TimelineMath.chunkDurationNanos(count / frameBytes, spec.sampleRate)
             remaining -= count
         }
     }
@@ -1241,9 +1668,17 @@ private class AudioRecordingSession(
         val spec = audioSpec ?: AudioSpec(48_000, 2)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(startedAt))
         val zipName = "Discord_Call_${stamp}_${UUID.randomUUID().toString().replace("-", "").take(8)}.zip"
-        val exportDir = File(pluginStorage, "exports").apply { check(exists() || mkdirs()) { "Could not create export directory." } }
+        check(zipName.matches(Regex("Discord_Call_[0-9]{8}_[0-9]{6}_[A-Fa-f0-9]{8}\\.zip"))) {
+            "Unsafe generated recording archive name."
+        }
+        val exportDir = File(pluginStorage, "exports")
+        requireChildPath(exportDir, pluginStorage)
+        check(exportDir.isDirectory || exportDir.mkdirs()) { "Could not create export directory." }
         requireChildPath(exportDir, pluginStorage)
         val temporaryZip = File(exportDir, zipName)
+        requireChildPath(temporaryZip, exportDir)
+        check(!temporaryZip.exists()) { "Refusing to overwrite an existing recording archive." }
+        check(temporaryZip.createNewFile()) { "Could not exclusively create recording archive." }
         requireChildPath(temporaryZip, exportDir)
         require(extraAudioFiles.size <= MAX_AUDIO_TRACK_IDENTITIES + 2) { "Too many export files." }
         // The local microphone is an additional player track beside at most 32 remote sinks.
@@ -1291,7 +1726,12 @@ private class AudioRecordingSession(
         metadata.put("remoteCapturedBytesTotal", totalRemoteCapturedBytes)
 
         val playerHtml = buildPlayerHtml(metadata)
-        ZipOutputStream(FileOutputStream(temporaryZip)).use { zip ->
+        requireChildPath(wavFile, directory)
+        check(wavFile.isFile && wavFile.length() in 45..MAX_RECORDING_BYTES) {
+            "Primary audio track is missing, empty or exceeds the recording limit."
+        }
+        try {
+            ZipOutputStream(BoundedOutputStream(FileOutputStream(temporaryZip), MAX_EXPORT_ARCHIVE_BYTES)).use { zip ->
             zip.putNextEntry(ZipEntry("audio.wav"))
             FileInputStream(wavFile).use { it.copyTo(zip) }
             zip.closeEntry()
@@ -1324,13 +1764,26 @@ private class AudioRecordingSession(
                     .toByteArray(Charsets.UTF_8),
             )
             zip.closeEntry()
+            }
+        } catch (error: Throwable) {
+            runCatching {
+                requireChildPath(temporaryZip, exportDir)
+                temporaryZip.delete()
+            }
+            throw error
+        }
+        check(temporaryZip.isFile && temporaryZip.length() in 65..MAX_EXPORT_ARCHIVE_BYTES) {
+            "Recording archive is empty or exceeds its size limit."
         }
 
         val published = runCatching { publishToDownloads(context, temporaryZip, zipName) }
             .getOrElse { null to temporaryZip }
         val outputFile = published.second ?: temporaryZip
 
-        runCatching { directory.deleteRecursively() }
+        runCatching {
+            requireChildPath(directory, pluginStorage)
+            directory.deleteRecursively()
+        }
         // A successful MediaStore publication returns (content Uri, null) on
         // Android Q+, so testing `second != null` leaves a private staging copy behind.
         if (published.first != null) runCatching { temporaryZip.delete() }
@@ -1350,19 +1803,16 @@ private class AudioRecordingSession(
     }
 
     fun abort() {
-        active.set(false)
-        // Drain explicitly rather than clear(): each queued block owns reservations
-        // in both shared byte budgets and must release them even on an abort path.
-        while (true) {
-            val pending = queue.poll() ?: break
-            pending.data?.let { data ->
-                queueBudget.release(data.size.toLong())
-                sessionBudget.release(data.size.toLong())
+        // Treat plugin shutdown as an interrupted-but-recoverable recording:
+        // enqueue a sentinel after accepted chunks, allow the writer to checkpoint
+        // and finalize the recovery segments, and never delete the session directory.
+        if (active.getAndSet(false)) {
+            while (writer.isAlive) {
+                if (queue.offer(Chunk(null, null), 100, TimeUnit.MILLISECONDS)) break
             }
         }
-        if (writer.isAlive) queue.offer(Chunk(null, null))
-        writer.join(2_000)
-        runCatching { directory.deleteRecursively() }
+        writer.join(TimeUnit.SECONDS.toMillis(20))
+        if (writer.isAlive) writer.interrupt()
     }
 
     private fun writeWavHeader(file: RandomAccessFile, audioBytes: Long, spec: AudioSpec) {
@@ -1403,6 +1853,12 @@ private fun publishToDownloads(
     displayName: String,
     mimeType: String = "application/zip",
 ): Pair<Uri?, File?> {
+    require(displayName.matches(Regex("Discord_Call_(?:RECOVERED_)?[0-9]{8}_[0-9]{6}_[A-Fa-f0-9]{8}\\.(zip|mp4)"))) {
+        "Unsafe generated export display name."
+    }
+    val sourceRoot = source.parentFile ?: error("Export source has no parent directory.")
+    requireChildPath(source, sourceRoot)
+    check(source.isFile && source.length() in 1..MAX_EXPORT_ARCHIVE_BYTES) { "Export source is missing or invalid." }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -1426,23 +1882,39 @@ private fun publishToDownloads(
         }
     }
 
-    val fallback = File(
-        context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
-        "Valenced Calls/$displayName",
-    )
-    fallback.parentFile?.mkdirs()
-    FileInputStream(source).use { input ->
-        FileOutputStream(fallback).use { output -> input.copyTo(output) }
+    val fallbackRoot = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
+    val fallbackDirectory = File(fallbackRoot, "Valenced Calls")
+    requireChildPath(fallbackDirectory, fallbackRoot)
+    check(fallbackDirectory.isDirectory || fallbackDirectory.mkdirs()) { "Could not create private export directory." }
+    requireChildPath(fallbackDirectory, fallbackRoot)
+    val fallback = File(fallbackDirectory, displayName)
+    requireChildPath(fallback, fallbackDirectory)
+    check(!fallback.exists()) { "Refusing to overwrite an existing export file." }
+    check(fallback.createNewFile()) { "Could not exclusively create the export destination." }
+    requireChildPath(fallback, fallbackDirectory)
+    try {
+        FileInputStream(source).use { input ->
+            FileOutputStream(fallback).use { output -> input.copyTo(output) }
+        }
+    } catch (error: Throwable) {
+        runCatching {
+            requireChildPath(fallback, fallbackDirectory)
+            fallback.delete()
+        }
+        throw error
     }
     return Uri.fromFile(fallback) to fallback
 }
 
 private fun buildPlayerHtml(metadata: JSONObject): String {
     val safeJson = escapeJsonForHtmlScript(metadata.toString())
+    // A per-export nonce permits only this fixed player script; no unsafe-inline.
+    val scriptNonce = UUID.randomUUID().toString().replace("-", "")
     return """<!doctype html>
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-$scriptNonce'; style-src 'unsafe-inline'; media-src 'self' blob:; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Valenced — gravação da call</title>
 <style>
 :root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#111318;color:#f1f2f4}*{box-sizing:border-box}body{margin:0;padding:24px;max-width:980px;margin-inline:auto}.card{background:#1b1e25;border:1px solid #30343d;border-radius:18px;padding:20px;margin:14px 0}.muted{color:#a5aab5;font-size:13px}.top{display:flex;align-items:center;gap:12px}.dot{width:10px;height:10px;border-radius:50%;background:#ed4245;box-shadow:0 0 0 5px #ed424522}.title{font-size:21px;font-weight:750}.audio{width:100%;margin-top:18px}.video{display:block;width:100%;max-height:72vh;background:#08090b;border-radius:12px;margin-top:18px}.participant{display:flex;align-items:center;gap:12px;padding:10px 4px;border-bottom:1px solid #30343d}.participant:last-child{border:0}.avatar{width:42px;height:42px;border-radius:50%;background:#343943;display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;flex:0 0 42px}.name{font-weight:650;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.state{font-size:12px;color:#a5aab5;border-radius:999px;padding:5px 9px;background:#2a2e36}.speaking .state{color:#fff;background:#248046}.speaking .avatar{outline:3px solid #3ba55d}.bar{height:9px;border-radius:20px;background:#30343d;overflow:hidden;margin-top:14px}.progress{height:100%;width:0;background:#3ba55d}.meta{display:flex;justify-content:space-between;gap:10px;margin-top:8px}.empty{padding:20px;color:#a5aab5;text-align:center}
@@ -1450,7 +1922,7 @@ private fun buildPlayerHtml(metadata: JSONObject): String {
 <div class="card"><div class="top"><span class="dot"></span><div><div class="title">Gravação da chamada</div><div class="muted">MP4 da call com áudio, participantes e indicadores sincronizados</div></div></div><video id="callVideo" class="video" controls playsinline preload="metadata" hidden></video><audio id="masterAudio" class="audio" controls preload="metadata"></audio><div id="audioTracks" hidden></div><div class="bar"><div id="progress" class="progress"></div></div><div class="meta muted"><span id="elapsed">00:00</span><span id="duration">--:--</span></div></div>
 <div class="card"><div class="title">Participantes e atividade de voz</div><p class="muted">O contorno verde indica quem estava falando no instante atual da reprodução.</p><div id="participants"></div></div>
 <script id="calltools-session-data" type="application/json">$safeJson</script>
-<script>
+<script nonce="$scriptNonce">
 // JSON.parse preserves a hostile "__proto__" key as data; object-literal
 // interpolation would instead trigger JavaScript's special prototype setter.
 const DATA=JSON.parse(document.getElementById('calltools-session-data').textContent||'{}');

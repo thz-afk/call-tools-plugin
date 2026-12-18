@@ -7,6 +7,7 @@ import {
 	hostProp,
 	isBoundedControlButtonList,
 	isDiscordSnowflake,
+	isSoundboardSoundId,
 	isRecord,
 	ownValue,
 	readDataMethod,
@@ -29,6 +30,17 @@ test('Discord IDs are decimal strings and never coerced from JS numbers', () => 
 	assert.equal(isDiscordSnowflake(' 123456789012345678'), false)
 	assert.equal(isDiscordSnowflake(`${validId}\n@everyone`), false)
 	assert.equal(isDiscordSnowflake('<@123456789012345678>'), false)
+})
+
+test('Soundboard IDs accept bounded decimal snowflakes and reject overflow/injection', () => {
+	assert.equal(isSoundboardSoundId('1'), true)
+	assert.equal(isSoundboardSoundId('123456789012345678'), true)
+	assert.equal(isSoundboardSoundId('18446744073709551615'), true)
+	assert.equal(isSoundboardSoundId('18446744073709551616'), false)
+	assert.equal(isSoundboardSoundId('0'), false)
+	assert.equal(isSoundboardSoundId('1/../send-soundboard-sound'), false)
+	assert.equal(isSoundboardSoundId('1\n@everyone'), false)
+	assert.equal(isSoundboardSoundId(1), false)
 })
 
 test('warn generator accepts only a Discord ID and emits one fixed command', () => {
@@ -119,9 +131,46 @@ test('settings parser accepts legitimate values but rejects malformed IDs and un
 		},
 	)
 	assert.deepEqual(
+		parseSettingsPatch({ soundboardSoundId: '18446744073709551615' }),
+		{ soundboardSoundId: '18446744073709551615' },
+	)
+	assert.deepEqual(
+		parseSettingsPatch({ soundboardSoundId: '18446744073709551616' }),
+		{},
+	)
+	assert.deepEqual(
 		parseSettingsPatch({
 			ticketGuildId: '1e18',
 			ticketCategoryId: '12345',
+		}),
+		{},
+	)
+})
+
+test('Soundboard settings persist only bounded sound identifiers and safe names', async () => {
+	const { parseSettingsPatch } = await import(
+		'../plugins/call-tools/js/shared.ts'
+	)
+	assert.deepEqual(
+		parseSettingsPatch({
+			soundboardAutoPlay: true,
+			soundboardSoundId: '1',
+			soundboardSoundName: 'Crowd applause',
+			soundboardSourceGuildId: validId,
+		}),
+		{
+			soundboardAutoPlay: true,
+			soundboardSoundId: '1',
+			soundboardSoundName: 'Crowd applause',
+			soundboardSourceGuildId: validId,
+		},
+	)
+	assert.deepEqual(
+		parseSettingsPatch({
+			soundboardAutoPlay: 'yes',
+			soundboardSoundId: '1\n@everyone',
+			soundboardSoundName: 'x'.repeat(65),
+			soundboardSourceGuildId: 'not-a-snowflake',
 		}),
 		{},
 	)

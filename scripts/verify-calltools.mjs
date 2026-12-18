@@ -1,4 +1,4 @@
-// Static source checks for Call Tools 0.2.17 (adapted from the source-update
+// Static source checks for Call Tools 0.2.22 (adapted from the source-update
 // package to this repository's plugins/call-tools layout).
 // Usage: node scripts/verify-calltools.mjs
 
@@ -12,7 +12,7 @@ const pluginDir = join(root, 'plugins/call-tools')
 const read = rel => readFileSync(join(pluginDir, rel), 'utf8')
 
 const manifest = JSON.parse(read('manifest.json'))
-assert.equal(manifest.version, '0.2.17', 'manifest version must be 0.2.17')
+assert.equal(manifest.version, '0.2.22', 'manifest version must be 0.2.22')
 assert.equal(manifest.dist?.script, 'index.js')
 assert.equal(manifest.dist?.android?.path, 'plugin.jar')
 assert.equal(
@@ -24,10 +24,18 @@ assert.ok(
 	'valenced.api dependency missing',
 )
 assert.ok(manifest.dependencies?.discord, 'discord dependency missing')
-console.log('PASS manifest 0.2.17 hybrid dist')
+console.log('PASS manifest 0.2.22 hybrid dist')
 
 const sources = {
 	index: read('js/index.tsx'),
+	soundboard: read('js/soundboard.ts'),
+	validation: read('js/pure/validation.ts'),
+	soundboardValidation: read('js/pure/soundboard.ts'),
+	discord: read('js/discord.ts'),
+	settings: read('js/settings.tsx'),
+	journal: read('src/main/kotlin/dev/valenced/calltools/AudioRecoveryJournal.kt'),
+	pathGuard: read('src/main/kotlin/dev/valenced/calltools/FilePathGuard.kt'),
+	timeline: read('src/main/kotlin/dev/valenced/calltools/TimelineMath.kt'),
 	moveSheets: read('js/move-sheets.tsx'),
 	recorder: read('js/recorder.tsx'),
 	tickets: read('js/tickets.tsx'),
@@ -38,6 +46,7 @@ const sources = {
 		'src/main/kotlin/dev/valenced/calltools/WebRtcAudioObserver.kt',
 	),
 	renderer: read('src/main/kotlin/dev/valenced/calltools/CallMp4Renderer.kt'),
+		boundedOutput: read('src/main/kotlin/dev/valenced/calltools/BoundedOutputStream.kt'),
 }
 
 const checks = [
@@ -45,6 +54,11 @@ const checks = [
 		'Classic move sheet component',
 		sources.moveSheets,
 		/function MoveSheet\(/,
+	],
+	[
+		'Movement confirmation uses a structured review card',
+		sources.moveSheets,
+		/confirmCard[\s\S]*?Revisar movimentação[\s\S]*?confirmNotice/,
 	],
 	[
 		'Gorhom scrollviews only on the lists',
@@ -57,9 +71,9 @@ const checks = [
 		/accessibilityLabel="Fechar"/,
 	],
 	[
-		'Tall sheet start height (92% of window)',
+		'Tall sheet starts expanded and remains responsive',
 		sources.moveSheets,
-		/startHeight=\{Math\.round\(windowHeight \* 0\.85\)\}/,
+		/startExpanded[\s\S]*?startHeight=\{Math\.round\(windowHeight \* 0\.85\)\}[\s\S]*?maxHeight=\{Math\.round\(windowHeight \* 0\.92\)\}/,
 	],
 	[
 		'Sheet handle drag disabled (close via X/backdrop)',
@@ -77,9 +91,44 @@ const checks = [
 		/Design\.BottomSheet/,
 	],
 	[
+		'Recording confirmation displays consent and capture scope',
+		sources.recorder,
+		/Antes de iniciar a gravação[\s\S]*?consentimento[\s\S]*?fallback/,
+	],
+	[
 		'First-audio-bytes verification',
 		sources.recorder,
 		/recorder\.firstBytes/,
+	],
+	[
+		'Soundboard join auto-play uses deduplicated voice state',
+		read('js/soundboard.ts'),
+		/installSoundboardAutoPlay[\s\S]*?previousChannelId[\s\S]*?sendSoundboardSound/,
+	],
+	[
+		'Soundboard REST endpoint and local Android preview',
+		read('js/soundboard.ts') + read('src/main/kotlin/dev/valenced/calltools/VoiceRecorderPlugin.kt'),
+		/send-soundboard-sound[\s\S]*?soundboard\.preview/,
+	],
+	[
+		'Pending capture is not presented as an active recording',
+		sources.recorder,
+		/waitingForAudio[\s\S]*?WAIT[\s\S]*?persisted checkpoint/,
+	],
+	[
+		'Recorder waits for persisted checkpoint before active UI',
+		sources.recorder,
+		/waiting_audio[\s\S]*?lastRecoveryCheckpointNanos[\s\S]*?persisted checkpoint/,
+	],
+	[
+		'Recovery journal writes before primary WAV and uses sidecar as commit record',
+	sources.kotlin + read('src/main/kotlin/dev/valenced/calltools/AudioRecoveryJournal.kt'),
+	/recoveryJournal\.append\(data[\s\S]*?file\.write\(data\)[\s\S]*?sidecar is the commit record|sidecar is the commit record/i,
+	],
+	[
+		'Crash recovery journal uses checksummed periodic checkpoints',
+		read('src/main/kotlin/dev/valenced/calltools/AudioRecoveryJournal.kt'),
+		/CHECKPOINT_INTERVAL_NANOS[\s\S]*?crc\.value[\s\S]*?validateAndRepair/,
 	],
 	[
 		'App context fallback (ActivityThread)',
@@ -148,7 +197,24 @@ const checks = [
 		/webRtcAudioSeen/,
 	],
 	['AudioTrack write telemetry', sources.kotlin, /audioTrackWriteCalls/],
+	['Recorder instance cannot restart after plugin abort', sources.kotlin, /closed = AtomicBoolean\(false\)[\s\S]*?check\(!closed\.get\(\)\)[\s\S]*?compareAndSet\(false, true\)/],
 	['Canvas-drawn names (no HTML names)', sources.renderer, /drawText/],
+	['Ticket click revalidates identity, scope and VIEW_CHANNEL', sources.tickets, /currentGuildId[\s\S]*?currentParentId[\s\S]*?PERMISSION_VIEW_CHANNEL/],
+	['Ticket display uses bounded display-only text', sources.tickets, /safeDisplayText\(rawName, 100\)/],
+	['Soundboard broadcasts only to current voice channel', sources.soundboard, /getCurrentVoiceChannelId\(\) !== channelId[\s\S]*?send-soundboard-sound/],
+	['Soundboard broadcast has bounded in-flight and duplicate controls', sources.soundboard, /MAX_PARALLEL_BROADCASTS[\s\S]*?BROADCAST_COOLDOWN_MS[\s\S]*?inFlightBroadcasts/],
+	['Uses Discord native SoundboardStore before API fallback', sources.soundboard + sources.discord, /safeStore\('SoundboardStore'\)[\s\S]*?getSounds[\s\S]*?getSoundsForGuild[\s\S]*?hasFetchedAllSounds/],
+	['Soundboard catalogue parser bounds and validates untrusted store data', sources.soundboardValidation, /MAX_SOUNDBOARD_SOUNDS[\s\S]*?MAX_COLLECTION_DEPTH[\s\S]*?ownValue/],
+	['Soundboard transmit revalidates ID and source guild against Discord catalog', sources.soundboard + sources.soundboardValidation, /verifySoundFromCatalog[\s\S]*?matchSoundboardSound[\s\S]*?sound\.sourceGuildId !== sourceGuildId/],
+	['Soundboard 429 honors server Retry-After', sources.soundboard, /retryAfterMs[\s\S]*?discordRateLimitUntil[\s\S]*?status === 429/],
+	['Soundboard IDs are bounded unsigned 64-bit decimal values', sources.validation, /isSoundboardSoundId[\s\S]*?MAX_SOUND_SNOWFLAKE/],
+	['Settings parser is whitelist-based and reads own data properties', read('js/shared.ts'), /parseSettingsPatch[\s\S]*?ownValue/],
+	['Export HTML embeds JSON with raw-text escaping and CSP nonce', sources.kotlin + sources.timeline, /script-src 'nonce-\$scriptNonce'[\s\S]*?nonce=\"\$scriptNonce\"[\s\S]*?escapeJsonForHtmlScript/],
+	['Export player writes untrusted names through textContent', sources.kotlin, /displayName[\s\S]*?textContent/],
+	['Recovery rejects symlink aliases and path traversal', sources.pathGuard + sources.journal, /canonicalWithoutAliases[\s\S]*?Symbolic links and aliased paths/],
+	['ZIP exports are capped during writes and partial archives are removed', sources.boundedOutput + sources.kotlin, /ensureCapacity[\s\S]*?MAX_EXPORT_ARCHIVE_BYTES[\s\S]*?temporaryZip.delete\(\)/],
+	['Recovery track names and segment names are allowlisted', sources.journal, /trackName.matches\(Regex\(\"\[A-Za-z0-9_\-\]\{1,80\}\"\)\)[\s\S]*?segment_\[0-9\]/],
+	['No unsafe HTML or dynamic-code sinks in plugin JS', Object.entries(sources).filter(([key]) => key !== 'renderer').map(([, value]) => value).join('\n') + read('js/discord.ts') + read('js/shared.ts'), /^(?![\s\S]*(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|dangerouslySetInnerHTML|new Function|\beval\s*\())/],
 ]
 for (const [label, source, pattern] of checks) {
 	assert.match(source, pattern, `${label} missing`)
@@ -169,7 +235,7 @@ for (const forbidden of [
 }
 console.log('PASS inline move flow removed')
 
-const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.17.zip')
+const zipPath = join(root, 'releases/Call-Tools-Plugin-0.2.22.zip')
 if (existsSync(zipPath)) {
 	console.log(`PASS release zip present: ${zipPath}`)
 } else {

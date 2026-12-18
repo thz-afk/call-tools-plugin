@@ -5,6 +5,7 @@ import dev.valenced.calltools.RecordingBudget
 import dev.valenced.calltools.escapeJsonForHtmlScript
 import dev.valenced.calltools.withinCaptureCallbackLimit
 import dev.valenced.calltools.requireChildPath
+import dev.valenced.calltools.BoundedOutputStream
 
 private var failures = 0
 
@@ -89,6 +90,13 @@ fun main() {
         runCatching { requireChildPath(java.io.File(symlink, "audio.wav"), tempRoot) }.isFailure
     }.getOrDefault(true)
     check("canonical path guard rejects symlink escapes when symlinks are supported", symlinkCheck)
+    val internalTarget = java.io.File(tempRoot, "internal-target").apply { mkdirs() }
+    val internalAlias = java.io.File(tempRoot, "internal-alias")
+    val internalSymlinkCheck = runCatching {
+        java.nio.file.Files.createSymbolicLink(internalAlias.toPath(), internalTarget.toPath())
+        runCatching { requireChildPath(java.io.File(internalAlias, "audio.wav"), tempRoot) }.isFailure
+    }.getOrDefault(true)
+    check("canonical path guard rejects symlink aliases inside the same root", internalSymlinkCheck)
     tempRoot.deleteRecursively()
     outside.parentFile.deleteRecursively()
 
@@ -97,6 +105,14 @@ fun main() {
     val escapedJson = escapeJsonForHtmlScript(hostileJson)
     check("HTML JSON escapes script terminators", !escapedJson.contains("</script>") && !escapedJson.contains('<') && !escapedJson.contains('>'))
     check("HTML JSON preserves JSON unicode escapes", escapedJson.contains("\\u003c/script\\u003e") && escapedJson.contains("\\u0026"))
+
+    val boundedBytes = java.io.ByteArrayOutputStream()
+    val bounded = BoundedOutputStream(boundedBytes, 4L)
+    bounded.write(byteArrayOf(1, 2, 3), 0, 3)
+    check("bounded output accepts data within quota", bounded.bytesWritten == 3L && boundedBytes.size() == 3)
+    check("bounded output rejects data beyond quota without partial write", runCatching {
+        bounded.write(byteArrayOf(4, 5), 0, 2)
+    }.isFailure && bounded.bytesWritten == 3L && boundedBytes.size() == 3)
 
     if (failures > 0) {
         println("$failures failures")

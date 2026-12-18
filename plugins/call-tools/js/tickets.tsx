@@ -70,8 +70,18 @@ function channelFromPayload(
 function openTicket(channel: TicketChannel) {
 	const record = getChannelRecord(channel.id)
 	// An unavailable permission result is not an authorization grant.
+	const currentGuildId =
+		read(record, 'guild_id') ?? read(record, 'guildId')
+	const currentParentId =
+		read(record, 'parent_id') ?? read(record, 'parentId')
+	const currentType = read(record, 'type') ?? read(record, 'channelType')
 	if (
 		!record ||
+		read(record, 'id') !== channel.id ||
+		currentGuildId !== channel.guildId ||
+		currentParentId !== channel.parentId ||
+		currentType === 4 ||
+		isVoiceChannelType(currentType) ||
 		canWithPermission(PERMISSION_VIEW_CHANNEL, record) !== true
 	) {
 		toast(

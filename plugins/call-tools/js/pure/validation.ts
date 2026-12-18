@@ -6,6 +6,7 @@ export const MAX_DISCORD_ID_LENGTH = 20
 export const MAX_DISCORD_ID_MIN_LENGTH = 17
 export const MAX_DISPLAY_SOURCE_LENGTH = 256
 const MAX_DISCORD_SNOWFLAKE = '18446744073709551615'
+const MAX_SOUND_SNOWFLAKE = '18446744073709551615'
 
 export function isDiscordSnowflake(value: unknown): value is string {
 	return (
@@ -14,6 +15,15 @@ export function isDiscordSnowflake(value: unknown): value is string {
 		value.length <= MAX_DISCORD_ID_LENGTH &&
 		/^[1-9][0-9]+$/.test(value) &&
 		(value.length < MAX_DISCORD_ID_LENGTH || value <= MAX_DISCORD_SNOWFLAKE)
+	)
+}
+
+/** Soundboard IDs are snowflakes too, but default sounds can be shorter than 17 digits. */
+export function isSoundboardSoundId(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		/^[1-9][0-9]{0,19}$/.test(value) &&
+		(value.length < 20 || value <= MAX_SOUND_SNOWFLAKE)
 	)
 }
 

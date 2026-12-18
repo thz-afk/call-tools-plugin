@@ -1,0 +1,357 @@
+--- a/android/api/src/main/kotlin/app/valenced/bridge/ValencedBridge.kt
++++ b/android/api/src/main/kotlin/app/valenced/bridge/ValencedBridge.kt
+@@ -17,7 +17,8 @@
+     /**
+      * Register a native method callable from JS.
+      *
+-     * If [name] is already registered, the new handler replaces the old one and a warning is logged.
++     * Duplicate names are rejected. A registration collision must not silently replace
++     * an existing native handler, as that could redirect another plugin's bridge calls.
+      * 
+      * Arguments and return values are converted by React Native:
+      * https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/bridge/Arguments.kt
+@@ -37,6 +38,21 @@
+     fun registerAsyncMethod(name: String, handler: suspend (args: List<Any?>) -> Any?)
+ 
+     /**
++     * Register a method owned by a managed plugin. The owner is supplied by the host's
++     * PluginScope wrapper, not by plugin JavaScript or bridge call payloads.
++     * Implementations which do not support owner tracking retain the legacy behavior.
++     */
++    fun registerOwnedMethod(ownerId: String, name: String, handler: (args: List<Any?>) -> Any?) =
++        registerMethod(name, handler)
++
++    /** Suspending counterpart of [registerOwnedMethod]. */
++    fun registerOwnedAsyncMethod(ownerId: String, name: String, handler: suspend (args: List<Any?>) -> Any?) =
++        registerAsyncMethod(name, handler)
++
++    /** Remove only methods registered for [ownerId], normally after that plugin stops. */
++    fun unregisterOwner(ownerId: String) {}
++
++    /**
+      * Invoke a JS method on the `ValencedBridge` callable module and await JS's `valenced.__callableReturn` reply.
+      *
+      * Throws if JS responds with an error or if JavaScript isn't ready (check [isReady]). May suspend forever if JS never replies.
+--- a/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/ValencedBridgeSupport.kt
++++ b/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/ValencedBridgeSupport.kt
+@@ -12,17 +12,15 @@
+ import kotlinx.coroutines.*
+ import java.lang.ref.WeakReference
+ import java.lang.reflect.Method
+-import java.util.concurrent.ConcurrentHashMap
+ 
+-typealias MethodCallback = (args: List<Any?>) -> Any?
+-typealias AsyncMethodCallback = suspend (args: List<Any?>) -> Any?
++typealias MethodCallback = NativeMethodHandler
++typealias AsyncMethodCallback = NativeAsyncMethodHandler
+ 
+ object ValencedBridgeRegistry : ValencedBridge {
+     internal val log: Logger = logger("valencedBridge")
+ 
+     // Registered from the main thread, read from the React threads.
+-    private val methods: MutableMap<String, MethodCallback> = ConcurrentHashMap()
+-    private val asyncMethods: MutableMap<String, AsyncMethodCallback> = ConcurrentHashMap()
++    private val methods = NativeBridgeMethodRegistry()
+ 
+     /** Pending [callJSMethod] replies. Positional: guarded by [jsCallableLock]. */
+     private val jsCallableReturnQueue = ArrayDeque<CompletableDeferred<Any?>>()
+@@ -55,17 +53,19 @@
+     override val isReady: Boolean
+         get() = reactInstanceCallFunctionOnModule != null && reactInstance?.get() != null
+ 
+-    override fun registerMethod(name: String, handler: MethodCallback) {
+-        if (methods.containsKey(name) || asyncMethods.containsKey(name))
+-            log.w("Bridge method already exists and will be overridden: $name")
+-        methods[name] = handler
+-    }
++    override fun registerMethod(name: String, handler: MethodCallback) =
++        methods.register(name, null, handler)
+ 
+-    override fun registerAsyncMethod(name: String, handler: AsyncMethodCallback) {
+-        if (methods.containsKey(name) || asyncMethods.containsKey(name))
+-            log.w("Bridge method already exists and will be overridden: $name")
+-        asyncMethods[name] = handler
+-    }
++    override fun registerAsyncMethod(name: String, handler: AsyncMethodCallback) =
++        methods.registerAsync(name, null, handler)
++
++    override fun registerOwnedMethod(ownerId: String, name: String, handler: MethodCallback) =
++        methods.register(name, ownerId, handler)
++
++    override fun registerOwnedAsyncMethod(ownerId: String, name: String, handler: AsyncMethodCallback) =
++        methods.registerAsync(name, ownerId, handler)
++
++    override fun unregisterOwner(ownerId: String) = methods.unregisterOwner(ownerId)
+ 
+     override suspend fun callJSMethod(name: String, args: List<Any?>): Any? {
+         val callFn = reactInstanceCallFunctionOnModule
+@@ -92,10 +92,7 @@
+         return deferred.await()
+     }
+ 
+-    internal fun clearMethods() {
+-        methods.clear()
+-        asyncMethods.clear()
+-    }
++    internal fun clearMethods() = methods.clear()
+ 
+     internal fun captureReactInstance(instance: Any) {
+         reactInstance = WeakReference(instance)
+@@ -125,17 +122,21 @@
+         return try {
+             val name = callData[NATIVE_METHOD_NAME_KEY] as? String
+                 ?: throw Error("Invalid native bridge call data")
+-            val handler = methods[name] ?: throw Error(
+-                if (name in asyncMethods) "Native bridge method is async-only: $name"
+-                else "Native bridge method not registered: $name"
+-            )
++            val registration = methods.get(name)
++            if (registration !is RegisteredBridgeMethod.Sync) {
++                throw Error(
++                    if (registration is RegisteredBridgeMethod.Async) "Native bridge method is async-only: $name"
++                    else "Native bridge method not registered: $name"
++                )
++            }
+             val args = callData[NATIVE_METHOD_ARGS_KEY] as? List<Any?>
+                 ?: throw Error("Invalid native bridge args (expected List)")
+ 
+-            val result = handler(args).toNativeObject()
++            val result = registration.handler(args).toNativeObject()
+             mapOf("result" to result)
+         } catch (e: Throwable) {
+-            mapOf("error" to e.stackTraceToString())
++            log.e("Synchronous native bridge dispatch failed", e)
++            mapOf("error" to "Native bridge call failed. Check Valenced logs for details.")
+         }
+     }
+ 
+@@ -157,13 +158,13 @@
+             val args = callData[NATIVE_METHOD_ARGS_KEY] as? List<Any?>
+                 ?: throw Error("Invalid native bridge args (expected List)")
+ 
+-            val asyncHandler = asyncMethods[name]
+-            if (asyncHandler != null) {
+-                dispatchScope.launch {
++            when (val registration = methods.get(name)) {
++                is RegisteredBridgeMethod.Async -> dispatchScope.launch {
+                     val response = try {
+-                        mapOf("result" to asyncHandler(args).toNativeObject())
++                        mapOf("result" to registration.handler(args).toNativeObject())
+                     } catch (e: Throwable) {
+-                        mapOf("error" to e.stackTraceToString())
++                        log.e("Asynchronous native bridge dispatch failed", e)
++                        mapOf("error" to "Native bridge call failed. Check Valenced logs for details.")
+                     }
+                     try {
+                         complete(response)
+@@ -171,12 +172,13 @@
+                         log.e("Failed to deliver async bridge result for $name", e)
+                     }
+                 }
+-            } else {
+-                val handler = methods[name] ?: throw Error("Native bridge method not registered: $name")
+-                complete(mapOf("result" to handler(args).toNativeObject()))
++                is RegisteredBridgeMethod.Sync ->
++                    complete(mapOf("result" to registration.handler(args).toNativeObject()))
++                null -> throw Error("Native bridge method not registered: $name")
+             }
+         } catch (e: Throwable) {
+-            complete(mapOf("error" to e.stackTraceToString()))
++            log.e("Native bridge dispatch rejected or failed", e)
++            complete(mapOf("error" to "Native bridge call failed. Check Valenced logs for details."))
+         }
+         return true
+     }
+--- /dev/null
++++ b/android/src/main/kotlin/app/valenced/xposed/tweaks/bridge/NativeBridgeMethodRegistry.kt
+@@ -0,0 +1,69 @@
++package app.valenced.xposed.tweaks.bridge
++
++internal typealias NativeMethodHandler = (args: List<Any?>) -> Any?
++internal typealias NativeAsyncMethodHandler = suspend (args: List<Any?>) -> Any?
++
++internal sealed class RegisteredBridgeMethod {
++    abstract val ownerId: String?
++
++    data class Sync(
++        override val ownerId: String?,
++        val handler: NativeMethodHandler,
++    ) : RegisteredBridgeMethod()
++
++    data class Async(
++        override val ownerId: String?,
++        val handler: NativeAsyncMethodHandler,
++    ) : RegisteredBridgeMethod()
++}
++
++/** Restricts bridge method keys to stable, non-empty dotted identifiers. */
++internal fun isValidBridgeMethodName(name: String): Boolean =
++    name.length in 1..160 && name.matches(Regex("[A-Za-z0-9_.-]+"))
++
++/** Restricts native owner identifiers to stable plugin IDs. */
++internal fun isValidBridgeOwnerId(ownerId: String): Boolean =
++    ownerId.length in 1..128 && ownerId.matches(Regex("[A-Za-z0-9_.-]+"))
++
++/**
++ * Process-global method table with collision rejection and lifecycle ownership.
++ * Ownership permits the host to remove methods on plugin stop; it is not caller
++ * authentication, because the current JS bridge payload carries no origin identity.
++ */
++internal class NativeBridgeMethodRegistry {
++    private val handlers = mutableMapOf<String, RegisteredBridgeMethod>()
++
++    @Synchronized
++    fun register(name: String, ownerId: String?, handler: NativeMethodHandler) {
++        validate(name, ownerId)
++        check(name !in handlers) { "Native bridge method is already registered: $name" }
++        handlers[name] = RegisteredBridgeMethod.Sync(ownerId, handler)
++    }
++
++    @Synchronized
++    fun registerAsync(name: String, ownerId: String?, handler: NativeAsyncMethodHandler) {
++        validate(name, ownerId)
++        check(name !in handlers) { "Native bridge method is already registered: $name" }
++        handlers[name] = RegisteredBridgeMethod.Async(ownerId, handler)
++    }
++
++    @Synchronized
++    fun get(name: String): RegisteredBridgeMethod? = handlers[name]
++
++    @Synchronized
++    fun unregisterOwner(ownerId: String) {
++        require(isValidBridgeOwnerId(ownerId)) { "Invalid native bridge owner ID." }
++        val owned = handlers.filterValues { it.ownerId == ownerId }.keys.toList()
++        owned.forEach(handlers::remove)
++    }
++
++    @Synchronized
++    fun clear() = handlers.clear()
++
++    private fun validate(name: String, ownerId: String?) {
++        require(isValidBridgeMethodName(name)) { "Invalid native bridge method name." }
++        if (ownerId != null) {
++            require(isValidBridgeOwnerId(ownerId)) { "Invalid native bridge owner ID." }
++        }
++    }
++}
+--- a/android/src/main/kotlin/app/valenced/xposed/tweaks/plugins/PluginLifecycle.kt
++++ b/android/src/main/kotlin/app/valenced/xposed/tweaks/plugins/PluginLifecycle.kt
+@@ -13,6 +13,7 @@
+ import app.valenced.xposed.ScopedDexFinder
+ import app.valenced.xposed.api.DexFinder
+ import app.valenced.xposed.api.HostScope
++import app.valenced.bridge.ValencedBridge
+ import app.valenced.xposed.api.callJSMethod
+ import app.valenced.xposed.runSuspendCatching
+ import app.valenced.xposed.tweaks.plugins.internal.InternalPluginFlags
+@@ -33,6 +34,31 @@
+     val errorSyncJob: Job,
+ )
+ 
++/** Binds registrations made through a PluginScope to that plugin's lifecycle owner. */
++private class PluginOwnedBridge(
++    private val delegate: ValencedBridge,
++    private val ownerId: String,
++) : ValencedBridge {
++    override val isReady: Boolean get() = delegate.isReady
++
++    override fun registerMethod(name: String, handler: (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedMethod(ownerId, name, handler)
++
++    override fun registerAsyncMethod(name: String, handler: suspend (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedAsyncMethod(ownerId, name, handler)
++
++    override fun registerOwnedMethod(ownerId: String, name: String, handler: (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedMethod(this.ownerId, name, handler)
++
++    override fun registerOwnedAsyncMethod(ownerId: String, name: String, handler: suspend (args: List<Any?>) -> Any?) =
++        delegate.registerOwnedAsyncMethod(this.ownerId, name, handler)
++
++    override fun unregisterOwner(ownerId: String) = delegate.unregisterOwner(this.ownerId)
++
++    override suspend fun callJSMethod(name: String, args: List<Any?>): Any? =
++        delegate.callJSMethod(name, args)
++}
++
+ internal class PluginScopeImpl(
+     tweakScope: HostScope,
+     plugin: Plugin,
+@@ -41,6 +67,7 @@
+ ) : PluginScope, HostScope by tweakScope {
+     override val log: Logger = logger("plugin:${plugin.manifest.id}")
+     override val manifest = plugin.manifest
++    override val bridge: ValencedBridge = PluginOwnedBridge(tweakScope.bridge, manifest.id)
+ 
+     override val dexFinder: DexFinder = ScopedDexFinder("plugin:${manifest.id}@${manifest.version}:")
+ 
+@@ -200,6 +227,9 @@
+     } catch (e: Throwable) {
+         entry.scope.errors.tryEmit(e)
+         pluginLog.e("Plugin $pluginId threw in stop()", e)
++    } finally {
++        // A stopped plugin must not leave callable native methods behind.
++        entry.scope.bridge.unregisterOwner(pluginId)
+     }
+ 
+     // Wait for persistence to finish.
+--- /dev/null
++++ b/android/src/test/kotlin/app/valenced/xposed/tweaks/bridge/BridgeMethodNameTest.kt
+@@ -0,0 +1,58 @@
++package app.valenced.xposed.tweaks.bridge
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertIs
++import kotlin.test.assertTrue
++import kotlin.test.assertFailsWith
++
++class BridgeMethodNameTest {
++    @Test
++    fun `accepts stable dotted method identifiers and plugin owners`() {
++        assertTrue(isValidBridgeMethodName("valenced.info"))
++        assertTrue(isValidBridgeMethodName("dev.valenced.call-tools.recording.start"))
++        assertTrue(isValidBridgeMethodName("plugins.example_plugin.v1-method"))
++        assertTrue(isValidBridgeOwnerId("dev.valenced.call-tools"))
++    }
++
++    @Test
++    fun `rejects malformed or oversized method and owner identifiers`() {
++        assertFalse(isValidBridgeMethodName(""))
++        assertFalse(isValidBridgeMethodName("bad name"))
++        assertFalse(isValidBridgeMethodName("method\nInjected"))
++        assertFalse(isValidBridgeMethodName("method/../other"))
++        assertFalse(isValidBridgeMethodName("x".repeat(161)))
++        assertFalse(isValidBridgeOwnerId("../other"))
++        assertFalse(isValidBridgeOwnerId("x".repeat(129)))
++    }
++
++    @Test
++    fun `duplicate sync or async names are rejected instead of overriding`() {
++        val registry = NativeBridgeMethodRegistry()
++        registry.register("plugin.do-work", "plugin.a") { "first" }
++        assertFailsWith<IllegalStateException> {
++            registry.register("plugin.do-work", "plugin.b") { "replacement" }
++        }
++        assertFailsWith<IllegalStateException> {
++            registry.registerAsync("plugin.do-work", "plugin.b") { "async replacement" }
++        }
++        val registered = assertIs<RegisteredBridgeMethod.Sync>(registry.get("plugin.do-work"))
++        assertEquals("plugin.a", registered.ownerId)
++        assertEquals("first", registered.handler(emptyList()))
++    }
++
++    @Test
++    fun `stopping a plugin removes only its native methods`() {
++        val registry = NativeBridgeMethodRegistry()
++        registry.register("plugin.a.method", "plugin.a") { 1 }
++        registry.registerAsync("plugin.b.method", "plugin.b") { 2 }
++        registry.register("valenced.info", null) { "host" }
++
++        registry.unregisterOwner("plugin.a")
++
++        assertEquals(null, registry.get("plugin.a.method"))
++        assertIs<RegisteredBridgeMethod.Async>(registry.get("plugin.b.method"))
++        assertIs<RegisteredBridgeMethod.Sync>(registry.get("valenced.info"))
++    }
++}

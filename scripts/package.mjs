@@ -136,7 +136,7 @@ plugin.description = manifest.description
 plugin.author = manifest.author
 plugin.channels.latest = version
 plugin.versions[version] = {
-	url: `https://raw.githubusercontent.com/thz-afk/Modera-oMobileDiscord/main/releases/${zipName}`,
+	url: `https://raw.githubusercontent.com/thz-afk/call-tools-plugin/main/releases/${zipName}`,
 	sha256,
 	size,
 	dependencies: manifest.dependencies,
