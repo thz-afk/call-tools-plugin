@@ -547,7 +547,8 @@ export function getHttp(): HttpModule | undefined {
 						options,
 					]) as Promise<HttpResponse>,
 				post: options => {
-					if (!post) throw new Error('Discord HTTP POST is unavailable')
+					if (!post)
+						throw new Error('Discord HTTP POST is unavailable')
 					return Reflect.apply(post, http, [
 						options,
 					]) as Promise<HttpResponse>

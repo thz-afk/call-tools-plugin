@@ -241,7 +241,13 @@ function startPresencePoll(channelId: string) {
 			return
 		}
 		const session = recorderUi.session
-		if (!session || (recorderUi.state !== 'recording' && recorderUi.state !== 'waiting_audio') || !tracker) return
+		if (
+			!session ||
+			(recorderUi.state !== 'recording' &&
+				recorderUi.state !== 'waiting_audio') ||
+			!tracker
+		)
+			return
 		try {
 			const changed = tracker.syncPresent(
 				participantsNow(channelId),
@@ -453,43 +459,84 @@ export async function startRecording(channelId: string): Promise<boolean> {
 		const probe = async () => {
 			captureProbeTimer = undefined
 			if (!recorderRuntimeActive) return
-			if ((recorderUi.state !== 'waiting_audio' && recorderUi.state !== 'recording') || !recorderUi.session) return
+			if (
+				(recorderUi.state !== 'waiting_audio' &&
+					recorderUi.state !== 'recording') ||
+				!recorderUi.session
+			)
+				return
 			try {
 				const statusRaw: unknown = await callNativeMethod(STATUS, [])
 				const status = parseNativeStatus(statusRaw)
 				if (!recorderRuntimeActive) return
-				if (recorderUi.state !== 'waiting_audio' && recorderUi.state !== 'recording') return
+				if (
+					recorderUi.state !== 'waiting_audio' &&
+					recorderUi.state !== 'recording'
+				)
+					return
 				if (status.recording === false) {
-					setRecorderUi({ detail: status.recoveryFailures || status.recoveryError || 'O gravador nativo encerrou a captura antes do checkpoint.' })
+					setRecorderUi({
+						detail:
+							status.recoveryFailures ||
+							status.recoveryError ||
+							'O gravador nativo encerrou a captura antes do checkpoint.',
+					})
 					void stopRecording()
 					return
 				}
-				const total = (status.webRtcCapturedBytes ?? 0) + (status.capturedBytes ?? 0) + (status.microphoneCapturedBytes ?? 0)
-				const checkpointed = (status.recoveryBytes ?? 0) > 0 && (status.lastRecoveryCheckpointNanos ?? 0) > 0
-				updateDiagnostics({ recorderSamples: String(total), captureHook: summarizeStatus(status) })
+				const total =
+					(status.webRtcCapturedBytes ?? 0) +
+					(status.capturedBytes ?? 0) +
+					(status.microphoneCapturedBytes ?? 0)
+				const checkpointed =
+					(status.recoveryBytes ?? 0) > 0 &&
+					(status.lastRecoveryCheckpointNanos ?? 0) > 0
+				updateDiagnostics({
+					recorderSamples: String(total),
+					captureHook: summarizeStatus(status),
+				})
 				if (checkpointed) {
 					markHook('recorder.firstBytes', 'persisted checkpoint')
-					setRecorderUi({ state: 'recording', detail: status.recoveryFailures ? `Checkpoint salvo; falha de redundância: ${status.recoveryFailures}` : '' })
-					toast('Áudio recebido e primeiro checkpoint salvo.', 'success')
+					setRecorderUi({
+						state: 'recording',
+						detail: status.recoveryFailures
+							? `Checkpoint salvo; falha de redundância: ${status.recoveryFailures}`
+							: '',
+					})
+					toast(
+						'Áudio recebido e primeiro checkpoint salvo.',
+						'success',
+					)
 					return
 				}
-				markHook('recorder.firstBytes', total > 0 ? 'received, not checkpointed' : 'no samples yet')
+				markHook(
+					'recorder.firstBytes',
+					total > 0 ? 'received, not checkpointed' : 'no samples yet',
+				)
 				setRecorderUi({
 					state: 'waiting_audio',
-					detail: status.recoveryError || status.recoveryFailures
-						? `Diário redundante ainda não confirmou o salvamento: ${status.recoveryError || status.recoveryFailures}`
-						: total > 0 ? 'Amostras recebidas; aguardando checkpoint sincronizado no armazenamento.' : 'Hooks conectados, mas nenhum áudio recebido ainda. Fale na call e confirme se o Discord disponibiliza áudio para captura.',
+					detail:
+						status.recoveryError || status.recoveryFailures
+							? `Diário redundante ainda não confirmou o salvamento: ${status.recoveryError || status.recoveryFailures}`
+							: total > 0
+								? 'Amostras recebidas; aguardando checkpoint sincronizado no armazenamento.'
+								: 'Hooks conectados, mas nenhum áudio recebido ainda. Fale na call e confirme se o Discord disponibiliza áudio para captura.',
 				})
 			} catch (error) {
 				addDiagnosticError('Verificação de captura', error)
-				setRecorderUi({ state: 'waiting_audio', detail: 'Captura armada, mas o estado de persistência não pôde ser confirmado. Consulte o diagnóstico.' })
+				setRecorderUi({
+					state: 'waiting_audio',
+					detail: 'Captura armada, mas o estado de persistência não pôde ser confirmado. Consulte o diagnóstico.',
+				})
 			}
 			if (recorderRuntimeActive && recorderUi.state === 'waiting_audio') {
 				captureProbeTimer = setTimeout(() => void probe(), 2500)
 			}
 		}
 		captureProbeTimer = setTimeout(() => void probe(), 2500)
-		toast('Captura conectada; aguardando áudio e confirmação de salvamento.')
+		toast(
+			'Captura conectada; aguardando áudio e confirmação de salvamento.',
+		)
 		return true
 	} catch (error) {
 		stopPresencePoll()
@@ -707,7 +754,11 @@ async function performStopRecording(): Promise<NativeStopResult | null> {
 /** Share one native stop/finalize operation between every UI surface and unload. */
 export function stopRecording(): Promise<NativeStopResult | null> {
 	if (recorderStopTask) return recorderStopTask
-	if (recorderStartInFlight || (recorderUi.state !== 'recording' && recorderUi.state !== 'waiting_audio')) {
+	if (
+		recorderStartInFlight ||
+		(recorderUi.state !== 'recording' &&
+			recorderUi.state !== 'waiting_audio')
+	) {
 		return Promise.resolve(null)
 	}
 	recorderStopInFlight = true
@@ -728,7 +779,11 @@ export async function finalizeRecorderOnPluginStop(): Promise<void> {
 	// If disable races an in-flight native start, let it settle while the native
 	// half is still available, then finalize the resulting session if necessary.
 	if (recorderStartCompletion) await recorderStartCompletion
-	if (recorderUi.state === 'recording' || recorderUi.state === 'waiting_audio' || recorderUi.state === 'stopping') {
+	if (
+		recorderUi.state === 'recording' ||
+		recorderUi.state === 'waiting_audio' ||
+		recorderUi.state === 'stopping'
+	) {
 		await stopRecording()
 	}
 	tracker = null
@@ -854,7 +909,8 @@ export function RecButton({
 	const canProbe = useSpeakingHookAvailable()
 	const [nowMs, setNowMs] = useState(Date.now())
 	const waitingForAudio = recorderUi.state === 'waiting_audio'
-	const recording = recorderUi.state === 'recording' || recorderUi.state === 'stopping'
+	const recording =
+		recorderUi.state === 'recording' || recorderUi.state === 'stopping'
 	const sessionActive = recording || waitingForAudio
 	const busy =
 		recorderUi.state === 'preparing' || recorderUi.state === 'stopping'
@@ -895,7 +951,11 @@ export function RecButton({
 			<Pressable
 				accessibilityRole="button"
 				accessibilityLabel={
-					waitingForAudio ? 'Cancelar captura aguardando áudio' : recording ? 'Parar gravação' : 'Gravar chamada'
+					waitingForAudio
+						? 'Cancelar captura aguardando áudio'
+						: recording
+							? 'Parar gravação'
+							: 'Gravar chamada'
 				}
 				onPress={onPress}
 				style={{
@@ -910,8 +970,23 @@ export function RecButton({
 			>
 				{waitingForAudio ? (
 					<>
-						<View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: '#d97706' }} />
-						<Text style={{ color: '#f2f3f5', fontSize: 9, fontWeight: '700' as const }}>WAIT</Text>
+						<View
+							style={{
+								width: 14,
+								height: 14,
+								borderRadius: 7,
+								backgroundColor: '#d97706',
+							}}
+						/>
+						<Text
+							style={{
+								color: '#f2f3f5',
+								fontSize: 9,
+								fontWeight: '700' as const,
+							}}
+						>
+							WAIT
+						</Text>
 					</>
 				) : recording ? (
 					<>
@@ -1019,18 +1094,18 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 		state === 'waiting_audio'
 			? 'Aguardando áudio/checkpoint...'
 			: state === 'recording'
-			? `Gravando ${formatDuration(timelineMs())}`
-			: state === 'preparing'
-				? 'Preparando...'
-				: state === 'stopping'
-					? 'Finalizando...'
-					: state === 'saved'
-						? `Salva: ${result?.fileName ?? ''}`
-						: state === 'partial'
-							? 'Parcial: voz remota não confirmada (ver destino abaixo)'
-							: state === 'error'
-								? 'Erro — veja o diagnóstico'
-								: 'Gravação parada'
+				? `Gravando ${formatDuration(timelineMs())}`
+				: state === 'preparing'
+					? 'Preparando...'
+					: state === 'stopping'
+						? 'Finalizando...'
+						: state === 'saved'
+							? `Salva: ${result?.fileName ?? ''}`
+							: state === 'partial'
+								? 'Parcial: voz remota não confirmada (ver destino abaixo)'
+								: state === 'error'
+									? 'Erro — veja o diagnóstico'
+									: 'Gravação parada'
 
 	return (
 		<View
@@ -1072,7 +1147,11 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 				<Pressable
 					accessibilityRole="button"
 					accessibilityLabel={
-						waitingForAudio ? 'Cancelar captura aguardando áudio' : recording ? 'Parar gravação' : 'Iniciar gravação'
+						waitingForAudio
+							? 'Cancelar captura aguardando áudio'
+							: recording
+								? 'Parar gravação'
+								: 'Iniciar gravação'
 					}
 					disabled={busy}
 					onPress={() => void onPress()}
@@ -1083,7 +1162,11 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 						alignItems: 'center',
 						justifyContent: 'center',
 						paddingHorizontal: 12,
-						backgroundColor: waitingForAudio ? '#9a6700' : recording ? '#b4232f' : '#da373c',
+						backgroundColor: waitingForAudio
+							? '#9a6700'
+							: recording
+								? '#b4232f'
+								: '#da373c',
 						opacity: busy ? 0.6 : 1,
 					}}
 				>
@@ -1094,7 +1177,11 @@ export function SheetRecorderSection({ channelId }: { channelId: string }) {
 							fontWeight: '800' as const,
 						}}
 					>
-						{waitingForAudio ? '◷ AGUARDE' : recording ? '■ STOP' : '● REC'}
+						{waitingForAudio
+							? '◷ AGUARDE'
+							: recording
+								? '■ STOP'
+								: '● REC'}
 					</Text>
 				</Pressable>
 				<Text
@@ -1161,7 +1248,8 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 	}, [channelId, state])
 
 	useEffect(() => {
-		if ((state !== 'recording' && state !== 'waiting_audio') || !session) return
+		if ((state !== 'recording' && state !== 'waiting_audio') || !session)
+			return
 		const tick = () => {
 			const next: Record<string, boolean> = {}
 			for (const event of [...session.events].reverse()) {
@@ -1184,15 +1272,30 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 				const statusRaw: unknown = await callNativeMethod(STATUS, [])
 				const status = parseNativeStatus(statusRaw)
 				if (cancelled) return
-				const checkpointed = (status.recoveryBytes ?? 0) > 0 && (status.lastRecoveryCheckpointNanos ?? 0) > 0
+				const checkpointed =
+					(status.recoveryBytes ?? 0) > 0 &&
+					(status.lastRecoveryCheckpointNanos ?? 0) > 0
 				setNativeLine(
 					`remoto ${status.webRtcCapturedBytes ?? 0} B · saída ${status.capturedBytes ?? 0} B · mic ${status.microphoneCapturedBytes ?? 0} B · diário ${status.recoveryBytes ?? 0} B/${status.recoverySegments ?? 0} segmentos · checkpoint ${checkpointed ? 'OK' : 'pendente'} · descartados ${status.droppedChunks ?? 0} · livre ${Math.round((status.availableStorageBytes ?? 0) / (1024 * 1024))} MiB${status.recoveryFailures ? ` · falha diário: ${status.recoveryFailures}` : ''}`,
 				)
 				if (state === 'waiting_audio' && checkpointed) {
 					markHook('recorder.firstBytes', 'persisted checkpoint')
-					setRecorderUi({ state: 'recording', detail: status.recoveryFailures ? `Redundância parcial: ${status.recoveryFailures}` : '' })
-				} else if (status.recording === false && (state === 'recording' || state === 'waiting_audio')) {
-					setRecorderUi({ detail: status.recoveryFailures || status.recoveryError || 'O gravador nativo parou de capturar; finalizando os dados já recebidos.' })
+					setRecorderUi({
+						state: 'recording',
+						detail: status.recoveryFailures
+							? `Redundância parcial: ${status.recoveryFailures}`
+							: '',
+					})
+				} else if (
+					status.recording === false &&
+					(state === 'recording' || state === 'waiting_audio')
+				) {
+					setRecorderUi({
+						detail:
+							status.recoveryFailures ||
+							status.recoveryError ||
+							'O gravador nativo parou de capturar; finalizando os dados já recebidos.',
+					})
 					void stopRecording()
 				}
 				updateDiagnostics({ captureHook: summarizeStatus(status) })
@@ -1219,14 +1322,14 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 		state === 'waiting_audio'
 			? 'Aguardando primeiro áudio'
 			: state === 'recording'
-			? `Gravando ${formatDuration(timelineMs())}`
-			: state === 'saved'
-				? 'Gravação exportada'
-				: state === 'partial'
-					? 'Gravação parcial'
-					: state === 'error'
-						? 'Gravação com problema'
-						: 'Gravar chamada'
+				? `Gravando ${formatDuration(timelineMs())}`
+				: state === 'saved'
+					? 'Gravação exportada'
+					: state === 'partial'
+						? 'Gravação parcial'
+						: state === 'error'
+							? 'Gravação com problema'
+							: 'Gravar chamada'
 
 	const copyLocation = async () => {
 		const text = result?.location ?? result?.uri ?? ''
@@ -1268,15 +1371,26 @@ export function RecorderSheet({ channelId, sheetKey }: RecorderSheetProps) {
 				) : null}
 				{state === 'idle' ? (
 					<View style={styles.consentCard}>
-						<Text style={styles.consentTitle}>Antes de iniciar a gravação</Text>
+						<Text style={styles.consentTitle}>
+							Antes de iniciar a gravação
+						</Text>
 						<Text style={styles.consentBody}>
-							Avise todas as pessoas na call e obtenha o consentimento delas antes de continuar. O plugin não coleta nem presume esse consentimento.
+							Avise todas as pessoas na call e obtenha o
+							consentimento delas antes de continuar. O plugin não
+							coleta nem presume esse consentimento.
 						</Text>
 						<Text style={styles.consentFootnote}>
-							A captura usa fontes de áudio que o Discord disponibiliza ao processo: áudio remoto WebRTC quando disponível, saída de áudio como fallback e observação do microfone já aberto pelo Discord. O fallback pode incluir mídia e soundboard.
+							A captura usa fontes de áudio que o Discord
+							disponibiliza ao processo: áudio remoto WebRTC
+							quando disponível, saída de áudio como fallback e
+							observação do microfone já aberto pelo Discord. O
+							fallback pode incluir mídia e soundboard.
 						</Text>
 						<Text style={styles.consentFootnote}>
-							Ao parar, o ZIP com áudio, participantes e linha do tempo será exportado para Downloads/Valenced Calls. O MP4 só é criado quando há áudio remoto e codificação compatível.
+							Ao parar, o ZIP com áudio, participantes e linha do
+							tempo será exportado para Downloads/Valenced Calls.
+							O MP4 só é criado quando há áudio remoto e
+							codificação compatível.
 						</Text>
 					</View>
 				) : null}

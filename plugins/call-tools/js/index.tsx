@@ -42,8 +42,8 @@ import {
 	setSettings,
 	updateDiagnostics,
 } from './shared'
-import { installTicketNotifications } from './tickets'
 import { installSoundboardAutoPlay } from './soundboard'
+import { installTicketNotifications } from './tickets'
 import type { PluginApi } from '@valenced/plugins/types'
 import type { FC, ReactElement, ReactNode } from 'react'
 import type { ControlButtonDescriptor } from './recorder'

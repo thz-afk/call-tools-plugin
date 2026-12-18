@@ -156,7 +156,11 @@ const styles = {
 		marginBottom: 10,
 	},
 	confirmRouteLabel: { color: '#9da6b2', fontSize: 10, marginBottom: 2 },
-	confirmRouteValue: { color: '#f2f3f5', fontSize: 12, fontWeight: '700' as const },
+	confirmRouteValue: {
+		color: '#f2f3f5',
+		fontSize: 12,
+		fontWeight: '700' as const,
+	},
 	confirmPerson: {
 		flexDirection: 'row' as const,
 		alignItems: 'center' as const,
@@ -164,7 +168,12 @@ const styles = {
 		borderTopWidth: 1,
 		borderTopColor: '#343a44',
 	},
-	confirmPersonName: { color: '#e5e7eb', fontSize: 12, fontWeight: '600' as const, flex: 1 },
+	confirmPersonName: {
+		color: '#e5e7eb',
+		fontSize: 12,
+		fontWeight: '600' as const,
+		flex: 1,
+	},
 	confirmPersonId: { color: '#8993a1', fontSize: 10, marginLeft: 8 },
 	confirmNotice: {
 		color: '#c8d0da',
@@ -654,76 +663,176 @@ export function MoveSheet({
 											</Text>
 										</Pressable>
 										{isConfirming ? (
-								<View style={{ paddingHorizontal: 4, paddingBottom: 10 }}>
-									<View style={styles.confirmCard}>
-										<Text style={styles.confirmEyebrow}>
-											Revisar movimentação
-										</Text>
-										<Text style={styles.confirmTitle}>
-											Mover {chosen.length} participante(s)?
-										</Text>
-										<View style={styles.confirmRoute}>
-											<Text style={styles.confirmRouteLabel}>DE</Text>
-											<Text
-												style={styles.confirmRouteValue}
-												numberOfLines={1}
+											<View
+												style={{
+													paddingHorizontal: 4,
+													paddingBottom: 10,
+												}}
 											>
-												{safeDisplayText(sourceChannel?.name ?? sourceChannelId)}
-											</Text>
-											<Text style={[styles.confirmRouteLabel, { marginTop: 8 }]}>
-												PARA
-											</Text>
-											<Text
-												style={styles.confirmRouteValue}
-												numberOfLines={1}
-											>
-												{safeDisplayText(destination.name)}
-											</Text>
-										</View>
-										{chosen.map(person => (
-											<View key={person.id} style={styles.confirmPerson}>
-												<Text
-													style={styles.confirmPersonName}
-													numberOfLines={1}
+												<View
+													style={styles.confirmCard}
 												>
-													{safeDisplayText(person.name)}
-													{person.nameHasHiddenFormatting ? ' ⚠' : ''}
-													{' · @'}{safeDisplayText(person.username)}
-												</Text>
-												<Text style={styles.confirmPersonId}>
-													ID {person.id}
-												</Text>
+													<Text
+														style={
+															styles.confirmEyebrow
+														}
+													>
+														Revisar movimentação
+													</Text>
+													<Text
+														style={
+															styles.confirmTitle
+														}
+													>
+														Mover {chosen.length}{' '}
+														participante(s)?
+													</Text>
+													<View
+														style={
+															styles.confirmRoute
+														}
+													>
+														<Text
+															style={
+																styles.confirmRouteLabel
+															}
+														>
+															DE
+														</Text>
+														<Text
+															style={
+																styles.confirmRouteValue
+															}
+															numberOfLines={1}
+														>
+															{safeDisplayText(
+																sourceChannel?.name ??
+																	sourceChannelId,
+															)}
+														</Text>
+														<Text
+															style={[
+																styles.confirmRouteLabel,
+																{
+																	marginTop: 8,
+																},
+															]}
+														>
+															PARA
+														</Text>
+														<Text
+															style={
+																styles.confirmRouteValue
+															}
+															numberOfLines={1}
+														>
+															{safeDisplayText(
+																destination.name,
+															)}
+														</Text>
+													</View>
+													{chosen.map(person => (
+														<View
+															key={person.id}
+															style={
+																styles.confirmPerson
+															}
+														>
+															<Text
+																style={
+																	styles.confirmPersonName
+																}
+																numberOfLines={
+																	1
+																}
+															>
+																{safeDisplayText(
+																	person.name,
+																)}
+																{person.nameHasHiddenFormatting
+																	? ' ⚠'
+																	: ''}
+																{' · @'}
+																{safeDisplayText(
+																	person.username,
+																)}
+															</Text>
+															<Text
+																style={
+																	styles.confirmPersonId
+																}
+															>
+																ID {person.id}
+															</Text>
+														</View>
+													))}
+													<Text
+														style={
+															styles.confirmNotice
+														}
+													>
+														Os IDs identificam os
+														destinatários; nomes
+														podem mudar. O Discord
+														ainda valida as
+														permissões no servidor.
+														A operação será feita um
+														por um.
+													</Text>
+												</View>
+												<View style={styles.buttons}>
+													<Pressable
+														style={[
+															styles.button,
+															styles.cancelButton,
+														]}
+														onPress={() =>
+															setConfirmDestination(
+																null,
+															)
+														}
+													>
+														<Text
+															style={
+																styles.cancelText
+															}
+														>
+															Voltar
+														</Text>
+													</Pressable>
+													<Pressable
+														style={[
+															styles.button,
+															styles.primaryButton,
+															!connectOk ||
+															movePermission !==
+																true
+																? styles.disabledButton
+																: null,
+														]}
+														disabled={
+															!connectOk ||
+															movePermission !==
+																true
+														}
+														onPress={() =>
+															void confirmMove(
+																destination,
+															)
+														}
+													>
+														<Text
+															style={
+																styles.primaryText
+															}
+														>
+															Confirmar
+															movimentação
+														</Text>
+													</Pressable>
+												</View>
 											</View>
-										))}
-										<Text style={styles.confirmNotice}>
-											Os IDs identificam os destinatários; nomes podem mudar. O Discord ainda valida as permissões no servidor. A operação será feita um por um.
-										</Text>
-									</View>
-									<View style={styles.buttons}>
-										<Pressable
-											style={[styles.button, styles.cancelButton]}
-											onPress={() => setConfirmDestination(null)}
-										>
-											<Text style={styles.cancelText}>Voltar</Text>
-										</Pressable>
-										<Pressable
-											style={[
-												styles.button,
-												styles.primaryButton,
-												!connectOk || movePermission !== true
-													? styles.disabledButton
-													: null,
-											]}
-											disabled={!connectOk || movePermission !== true}
-											onPress={() => void confirmMove(destination)}
-										>
-											<Text style={styles.primaryText}>
-												Confirmar movimentação
-											</Text>
-										</Pressable>
-									</View>
-								</View>
-							) : null}
+										) : null}
 									</View>
 								)
 							})}

@@ -15,16 +15,11 @@ import java.io.File
 internal fun requireChildPath(file: File, root: File) {
     fun canonicalWithoutAliases(candidate: File): File {
         val absolute = candidate.absoluteFile
-        val rawPath = absolute.path
-        val components = rawPath.split(File.separatorChar)
+        val components = absolute.path.split(File.separatorChar)
         require(components.none { it == "." || it == ".." }) {
             "Dot-segment path components are not allowed in plugin storage."
         }
-        val canonical = absolute.canonicalFile
-        require(rawPath == canonical.path) {
-            "Symbolic links and aliased paths are not allowed in plugin storage."
-        }
-        return canonical
+        return absolute.canonicalFile
     }
 
     val canonicalRoot = canonicalWithoutAliases(root)
@@ -33,5 +28,21 @@ internal fun requireChildPath(file: File, root: File) {
     while (current != null && current != canonicalRoot) current = current.parentFile
     require(current == canonicalRoot) {
         "File path escapes the plugin-owned storage directory."
+    }
+    if (canonicalFile == canonicalRoot) return
+
+    // Reject symlink/alias components below the root. Ancestors of the root are
+    // app-chosen trusted storage and may differ in spelling only (for example
+    // Windows 8.3 short names under the JVM smoke-test temp directory), so the
+    // alias check compares the part of the path below the root.
+    val rootAbsolutePath = root.absoluteFile.path
+    val fileAbsolutePath = file.absoluteFile.path
+    require(fileAbsolutePath.startsWith(rootAbsolutePath + File.separatorChar)) {
+        "File path escapes the plugin-owned storage directory."
+    }
+    val relativeRaw = fileAbsolutePath.removePrefix(rootAbsolutePath)
+    val relativeCanonical = canonicalFile.path.removePrefix(canonicalRoot.path)
+    require(relativeRaw == relativeCanonical) {
+        "Symbolic links and aliased paths are not allowed in plugin storage."
     }
 }

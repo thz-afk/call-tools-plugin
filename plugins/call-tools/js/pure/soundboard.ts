@@ -16,7 +16,8 @@ export const MAX_SOUNDBOARD_SOUNDS = 1_500
 const MAX_COLLECTION_DEPTH = 3
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+	if (typeof value !== 'object' || value === null || Array.isArray(value))
+		return false
 	try {
 		const prototype = Object.getPrototypeOf(value)
 		return prototype === Object.prototype || prototype === null
@@ -29,14 +30,26 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * Converts Discord's array/object/Map store shapes to a strict, bounded list.
  * It never invokes object getters, custom iterators, or user-supplied methods.
  */
-function collectSoundObjects(input: unknown, output: unknown[], depth = 0): boolean {
+function collectSoundObjects(
+	input: unknown,
+	output: unknown[],
+	depth = 0,
+): boolean {
 	if (depth > MAX_COLLECTION_DEPTH) return false
 	if (Array.isArray(input)) {
 		try {
-			if (Object.getPrototypeOf(input) !== Array.prototype || input.length > MAX_SOUNDBOARD_SOUNDS) return false
+			if (
+				Object.getPrototypeOf(input) !== Array.prototype ||
+				input.length > MAX_SOUNDBOARD_SOUNDS
+			)
+				return false
 			for (let index = 0; index < input.length; index++) {
-				const descriptor = Object.getOwnPropertyDescriptor(input, String(index))
-				if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return false
+				const descriptor = Object.getOwnPropertyDescriptor(
+					input,
+					String(index),
+				)
+				if (!descriptor || !Object.hasOwn(descriptor, 'value'))
+					return false
 				if (output.length >= MAX_SOUNDBOARD_SOUNDS) return false
 				output.push(descriptor.value)
 			}
@@ -50,7 +63,11 @@ function collectSoundObjects(input: unknown, output: unknown[], depth = 0): bool
 			let valid = true
 			Map.prototype.forEach.call(input, (value: unknown) => {
 				if (!valid) return
-				if (output.length >= MAX_SOUNDBOARD_SOUNDS || !collectSoundObjects(value, output, depth + 1)) valid = false
+				if (
+					output.length >= MAX_SOUNDBOARD_SOUNDS ||
+					!collectSoundObjects(value, output, depth + 1)
+				)
+					valid = false
 			})
 			return valid
 		} catch {
@@ -68,10 +85,16 @@ function collectSoundObjects(input: unknown, output: unknown[], depth = 0): bool
 		const keys = Object.keys(input)
 		if (keys.length > MAX_SOUNDBOARD_SOUNDS) return false
 		for (const key of keys) {
-			if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue
+			if (
+				key === '__proto__' ||
+				key === 'prototype' ||
+				key === 'constructor'
+			)
+				continue
 			const descriptor = Object.getOwnPropertyDescriptor(input, key)
-			if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return false
-			if (!collectSoundObjects(descriptor.value, output, depth + 1)) return false
+			if (!descriptor || !Object.hasOwn(descriptor, 'value')) return false
+			if (!collectSoundObjects(descriptor.value, output, depth + 1))
+				return false
 		}
 		return true
 	} catch {
@@ -87,7 +110,8 @@ export function normalizeSoundboardSounds(
 	input: unknown,
 	requestedGuildId = '',
 ): SoundboardSoundRecord[] | null {
-	if (requestedGuildId !== '' && !isDiscordSnowflake(requestedGuildId)) return null
+	if (requestedGuildId !== '' && !isDiscordSnowflake(requestedGuildId))
+		return null
 	const body = ownValue(input, 'items') ?? input
 	const entries: unknown[] = []
 	if (!collectSoundObjects(body, entries)) return null
@@ -102,7 +126,10 @@ export function normalizeSoundboardSounds(
 			ownValue(raw, 'guildId') ??
 			ownValue(raw, 'sourceGuildId') ??
 			requestedGuildId
-		const source = rawSource === '0' || rawSource === 0 || rawSource === null ? '' : rawSource
+		const source =
+			rawSource === '0' || rawSource === 0 || rawSource === null
+				? ''
+				: rawSource
 		const available = ownValue(raw, 'available')
 		if (
 			!isSoundboardSoundId(id) ||
@@ -112,7 +139,8 @@ export function normalizeSoundboardSounds(
 			(available !== undefined && typeof available !== 'boolean') ||
 			available === false ||
 			seen.has(id)
-		) continue
+		)
+			continue
 		seen.add(id)
 		sounds.push({
 			id,
@@ -124,7 +152,6 @@ export function normalizeSoundboardSounds(
 	return sounds
 }
 
-
 /** Matches the stable sound ID and source guild, never the display name. */
 export function matchSoundboardSound(
 	sounds: SoundboardSoundRecord[],
@@ -134,8 +161,10 @@ export function matchSoundboardSound(
 	if (
 		!isSoundboardSoundId(soundId) ||
 		(sourceGuildId !== '' && !isDiscordSnowflake(sourceGuildId))
-	) return null
+	)
+		return null
 	const sound = sounds.find(item => item.id === soundId)
-	if (!sound || !sound.available || sound.sourceGuildId !== sourceGuildId) return null
+	if (!sound || !sound.available || sound.sourceGuildId !== sourceGuildId)
+		return null
 	return sound
 }

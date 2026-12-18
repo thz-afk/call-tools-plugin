@@ -8,7 +8,10 @@ import {
 	subscribeFluxEvent,
 	toast,
 } from './discord'
-import { addDiagnosticError, getSettings, PLUGIN_ID } from './shared'
+import {
+	matchSoundboardSound,
+	normalizeSoundboardSounds,
+} from './pure/soundboard'
 import {
 	callHostMethod,
 	isDiscordSnowflake,
@@ -16,7 +19,7 @@ import {
 	ownValue,
 	safeDisplayText,
 } from './pure/validation'
-import { matchSoundboardSound, normalizeSoundboardSounds } from './pure/soundboard'
+import { addDiagnosticError, getSettings, PLUGIN_ID } from './shared'
 
 export interface SoundboardSound {
 	id: string
@@ -67,9 +70,14 @@ function parseSoundArray(
 	if (status !== undefined && (status < 200 || status >= 300)) {
 		throw new Error(`Discord Soundboard respondeu HTTP ${status}.`)
 	}
-	const parsed = normalizeSoundboardSounds(responseBody(response), requestedGuildId)
+	const parsed = normalizeSoundboardSounds(
+		responseBody(response),
+		requestedGuildId,
+	)
 	if (!parsed) {
-		throw new Error('O catálogo Soundboard retornado pelo Discord é inválido ou excede o limite.')
+		throw new Error(
+			'O catálogo Soundboard retornado pelo Discord é inválido ou excede o limite.',
+		)
 	}
 	return parsed
 }
@@ -86,14 +94,18 @@ function mergeSounds(...collections: SoundboardSound[][]): SoundboardSound[] {
 			}
 		}
 	}
-	return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+	return [...byId.values()].sort((a, b) =>
+		a.name.localeCompare(b.name, 'pt-BR'),
+	)
 }
 
 /** Reads the same populated store the Discord Soundboard picker uses. */
-function readDiscordSoundboardStore(): {
-	sounds: SoundboardSound[]
-	complete: boolean
-} | undefined {
+function readDiscordSoundboardStore():
+	| {
+			sounds: SoundboardSound[]
+			complete: boolean
+	  }
+	| undefined {
 	const store = safeStore('SoundboardStore')
 	if (!store) return undefined
 	try {
@@ -106,8 +118,13 @@ function readDiscordSoundboardStore(): {
 			: ''
 		let currentGuildSounds: SoundboardSound[] = []
 		if (currentGuildId) {
-			const rawCurrentGuild = callHostMethod(store, 'getSoundsForGuild', [currentGuildId])
-			const parsedCurrentGuild = normalizeSoundboardSounds(rawCurrentGuild, currentGuildId)
+			const rawCurrentGuild = callHostMethod(store, 'getSoundsForGuild', [
+				currentGuildId,
+			])
+			const parsedCurrentGuild = normalizeSoundboardSounds(
+				rawCurrentGuild,
+				currentGuildId,
+			)
 			if (parsedCurrentGuild) currentGuildSounds = parsedCurrentGuild
 		}
 		return {
@@ -169,10 +186,14 @@ export async function getAvailableSoundboardSounds(
 			catalogCacheGuildKey = currentGuildId
 			return partial
 		}
-		throw new Error('O catálogo Soundboard do Discord não está disponível neste cliente.')
+		throw new Error(
+			'O catálogo Soundboard do Discord não está disponível neste cliente.',
+		)
 	}
 
-	const defaultsResponse = await http.HTTP.get({ url: '/soundboard-default-sounds' })
+	const defaultsResponse = await http.HTTP.get({
+		url: '/soundboard-default-sounds',
+	})
 	const defaults = parseSoundArray(defaultsResponse)
 	const channelId = currentChannelId
 	const guildId = currentGuildId
@@ -199,9 +220,15 @@ function verifySoundFromCatalog(
 	soundId: string,
 	sourceGuildId: string,
 ): SoundboardSound {
-	const selected = matchSoundboardSound(catalog.sounds, soundId, sourceGuildId)
+	const selected = matchSoundboardSound(
+		catalog.sounds,
+		soundId,
+		sourceGuildId,
+	)
 	if (!selected) {
-		throw new Error('Esse som não está disponível no catálogo atual do Soundboard ou a origem não corresponde. Atualize a lista e selecione novamente.')
+		throw new Error(
+			'Esse som não está disponível no catálogo atual do Soundboard ou a origem não corresponde. Atualize a lista e selecione novamente.',
+		)
 	}
 	return selected
 }
@@ -223,7 +250,8 @@ function retryAfterMs(response: unknown): number | undefined {
 			return Math.min(86_400_000, Math.max(250, seconds * 1000))
 		}
 		const date = Date.parse(raw)
-		if (Number.isFinite(date)) return Math.min(86_400_000, Math.max(250, date - Date.now()))
+		if (Number.isFinite(date))
+			return Math.min(86_400_000, Math.max(250, date - Date.now()))
 	}
 	return undefined
 }
@@ -235,13 +263,18 @@ export async function previewSoundboardSound(soundId: string): Promise<void> {
 	}
 	const catalog = await getAvailableSoundboardSounds()
 	const listedSound = catalog.sounds.find(sound => sound.id === soundId)
-	if (!listedSound) throw new Error('Esse som não existe no catálogo atual do Soundboard.')
+	if (!listedSound)
+		throw new Error('Esse som não existe no catálogo atual do Soundboard.')
 	verifySoundFromCatalog(catalog, soundId, listedSound.sourceGuildId)
 	const result: unknown = await callNativeMethod(
 		`${PLUGIN_ID}.soundboard.preview`,
 		[soundId],
 	)
-	if (!result || typeof result !== 'object' || ownValue(result, 'started') !== true) {
+	if (
+		!result ||
+		typeof result !== 'object' ||
+		ownValue(result, 'started') !== true
+	) {
 		const message = ownValue(result, 'error')
 		throw new Error(
 			typeof message === 'string'
@@ -268,7 +301,9 @@ export async function sendSoundboardSound(
 		throw new Error('Canal ou som inválido; a reprodução foi cancelada.')
 	}
 	if (getCurrentVoiceChannelId() !== channelId) {
-		throw new Error('Entre no canal de voz de destino antes de transmitir o som.')
+		throw new Error(
+			'Entre no canal de voz de destino antes de transmitir o som.',
+		)
 	}
 	const channelRecord = getChannelRecord(channelId)
 	if (!channelRecord) {
@@ -277,15 +312,27 @@ export async function sendSoundboardSound(
 	const broadcastKey = `${channelId}:${soundId}:${sourceGuildId}`
 	const now = Date.now()
 	if (now < discordRateLimitUntil) {
-		const seconds = Math.max(1, Math.ceil((discordRateLimitUntil - now) / 1000))
-		throw new Error(`O Discord aplicou um limite temporário. Tente novamente em ${seconds}s.`)
+		const seconds = Math.max(
+			1,
+			Math.ceil((discordRateLimitUntil - now) / 1000),
+		)
+		throw new Error(
+			`O Discord aplicou um limite temporário. Tente novamente em ${seconds}s.`,
+		)
 	}
 	const lastSent = lastBroadcastAt.get(broadcastKey) ?? 0
 	if (inFlightBroadcasts.size >= MAX_PARALLEL_BROADCASTS) {
-		throw new Error('Já existe uma transmissão em andamento; aguarde sua conclusão.')
+		throw new Error(
+			'Já existe uma transmissão em andamento; aguarde sua conclusão.',
+		)
 	}
-	if (inFlightBroadcasts.has(broadcastKey) || now - lastSent < BROADCAST_COOLDOWN_MS) {
-		throw new Error('Esse som acabou de ser enviado; aguarde antes de repetir.')
+	if (
+		inFlightBroadcasts.has(broadcastKey) ||
+		now - lastSent < BROADCAST_COOLDOWN_MS
+	) {
+		throw new Error(
+			'Esse som acabou de ser enviado; aguarde antes de repetir.',
+		)
 	}
 
 	inFlightBroadcasts.add(broadcastKey)
@@ -294,12 +341,19 @@ export async function sendSoundboardSound(
 		// authority: stale, forged or source-guild-mismatched IDs are rejected.
 		const catalog = await getAvailableSoundboardSounds()
 		verifySoundFromCatalog(catalog, soundId, sourceGuildId)
-		if (getCurrentVoiceChannelId() !== channelId || !getChannelRecord(channelId)) {
-			throw new Error('Sua conexão de voz mudou; o som não foi transmitido.')
+		if (
+			getCurrentVoiceChannelId() !== channelId ||
+			!getChannelRecord(channelId)
+		) {
+			throw new Error(
+				'Sua conexão de voz mudou; o som não foi transmitido.',
+			)
 		}
 		const http = getHttp()
 		if (!http) throw new Error('A API HTTP do Discord não está disponível.')
-		const body: { sound_id: string; source_guild_id?: string } = { sound_id: soundId }
+		const body: { sound_id: string; source_guild_id?: string } = {
+			sound_id: soundId,
+		}
 		if (sourceGuildId) body.source_guild_id = sourceGuildId
 		const response: unknown = await http.HTTP.post({
 			url: `/channels/${channelId}/send-soundboard-sound`,
@@ -314,7 +368,8 @@ export async function sendSoundboardSound(
 			(typeof message === 'string' && typeof code === 'number')
 		) {
 			if (status === 429) {
-				discordRateLimitUntil = Date.now() + (retryAfterMs(response) ?? 5_000)
+				discordRateLimitUntil =
+					Date.now() + (retryAfterMs(response) ?? 5_000)
 			}
 			const friendly =
 				status === 403
@@ -344,7 +399,8 @@ export async function broadcastSoundboardSoundInCurrentCall(
 	sourceGuildId = '',
 ): Promise<void> {
 	const channelId = getCurrentVoiceChannelId()
-	if (!channelId) throw new Error('Entre em uma call antes de transmitir um som.')
+	if (!channelId)
+		throw new Error('Entre em uma call antes de transmitir um som.')
 	await sendSoundboardSound(channelId, soundId, sourceGuildId)
 }
 
@@ -368,7 +424,8 @@ export function installSoundboardAutoPlay(): () => void {
 			previousChannelId = channelId
 			if (!channelId) return
 			const settings = getSettings()
-			if (!settings.soundboardAutoPlay || !settings.soundboardSoundId) return
+			if (!settings.soundboardAutoPlay || !settings.soundboardSoundId)
+				return
 			void sendSoundboardSound(
 				channelId,
 				settings.soundboardSoundId,

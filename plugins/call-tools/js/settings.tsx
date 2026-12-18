@@ -7,12 +7,6 @@ import { copyText, getGuildCategories, getGuildName, toast } from './discord'
 import { buildDiagnosticsText } from './pure/format'
 import { isDiscordSnowflake, safeDisplayText } from './pure/validation'
 import {
-	getAvailableSoundboardSounds,
-	broadcastSoundboardSoundInCurrentCall,
-	previewSoundboardSound,
-} from './soundboard'
-import type { SoundboardCatalog, SoundboardSound } from './soundboard'
-import {
 	addDiagnosticError,
 	getDiagnosticsSnapshot,
 	normalizeSettings,
@@ -22,10 +16,16 @@ import {
 	subscribeDiagnostics,
 	updateDiagnostics,
 } from './shared'
+import {
+	broadcastSoundboardSoundInCurrentCall,
+	getAvailableSoundboardSounds,
+	previewSoundboardSound,
+} from './soundboard'
 import type { PluginSettingsComponent } from '@valenced/plugins/types'
 import type { ComponentProps } from 'react'
 import type { DiagnosticsSnapshot } from './pure/format'
 import type { Settings } from './shared'
+import type { SoundboardCatalog, SoundboardSound } from './soundboard'
 
 const { Stack, TableRowGroup, TableSwitchRow, TableRow } = Design
 
@@ -54,10 +54,15 @@ export default function SettingsComponent({
 		Array<{ id: string; name: string }>
 	>([])
 	const [loadingCategories, setLoadingCategories] = useState(false)
-	const [soundboardSounds, setSoundboardSounds] = useState<SoundboardSound[]>([])
+	const [soundboardSounds, setSoundboardSounds] = useState<SoundboardSound[]>(
+		[],
+	)
 	const [loadingSoundboard, setLoadingSoundboard] = useState(false)
 	const [soundboardError, setSoundboardError] = useState('')
-	const [soundboardCatalog, setSoundboardCatalog] = useState<Pick<SoundboardCatalog, 'source' | 'complete'> | null>(null)
+	const [soundboardCatalog, setSoundboardCatalog] = useState<Pick<
+		SoundboardCatalog,
+		'source' | 'complete'
+	> | null>(null)
 	const [broadcastingSound, setBroadcastingSound] = useState(false)
 
 	useEffect(() => subscribeDiagnostics(setSnapshot), [])
@@ -152,7 +157,10 @@ export default function SettingsComponent({
 		try {
 			const catalog = await getAvailableSoundboardSounds(true)
 			setSoundboardSounds(catalog.sounds)
-			setSoundboardCatalog({ source: catalog.source, complete: catalog.complete })
+			setSoundboardCatalog({
+				source: catalog.source,
+				complete: catalog.complete,
+			})
 			if (!catalog.sounds.length) {
 				setSoundboardError(
 					'O Discord não retornou sons disponíveis. Abra o Soundboard no cliente ou entre no servidor desejado e atualize a lista.',
@@ -215,7 +223,10 @@ export default function SettingsComponent({
 				stored.soundboardSoundId,
 				stored.soundboardSourceGuildId,
 			)
-			toast('Som transmitido para a call: os participantes podem ouvi-lo.', 'success')
+			toast(
+				'Som transmitido para a call: os participantes podem ouvi-lo.',
+				'success',
+			)
 		} catch (error) {
 			addDiagnosticError('Transmitir Soundboard na call', error)
 			toast(
@@ -249,14 +260,28 @@ export default function SettingsComponent({
 							value={stored.soundboardAutoPlay}
 							onValueChange={value => {
 								if (value && !stored.soundboardSoundId) {
-									toast('Escolha um som do Soundboard primeiro.', 'critical')
+									toast(
+										'Escolha um som do Soundboard primeiro.',
+										'critical',
+									)
 									return
 								}
 								void set('soundboardAutoPlay', value)
 							}}
 						/>
-						<Text style={{ color: '#faa61a', fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 }}>
-							A reprodução automática envia ações pela sessão da sua conta. A política do Discord proíbe automatizar contas pessoais fora dos fluxos OAuth2/Bot; esse modo pode gerar risco de conta. A opção começa desligada. A transmissão manual exige seu toque.
+						<Text
+							style={{
+								color: '#faa61a',
+								fontSize: 11,
+								paddingHorizontal: 16,
+								paddingBottom: 8,
+							}}
+						>
+							A reprodução automática envia ações pela sessão da
+							sua conta. A política do Discord proíbe automatizar
+							contas pessoais fora dos fluxos OAuth2/Bot; esse
+							modo pode gerar risco de conta. A opção começa
+							desligada. A transmissão manual exige seu toque.
 						</Text>
 						<TableRow
 							label="Som selecionado"
@@ -266,16 +291,39 @@ export default function SettingsComponent({
 									: 'Nenhum som selecionado'
 							}
 						/>
-						<View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+						<View
+							style={{ paddingHorizontal: 16, paddingBottom: 8 }}
+						>
 							<Pressable
 								accessibilityRole="button"
 								accessibilityLabel="Transmitir o som selecionado para todos na call"
 								onPress={() => void broadcastSelectedSound()}
-								disabled={broadcastingSound || !stored.soundboardSoundId}
-								style={{ minHeight: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#3ba55d', opacity: broadcastingSound || !stored.soundboardSoundId ? 0.55 : 1 }}
+								disabled={
+									broadcastingSound ||
+									!stored.soundboardSoundId
+								}
+								style={{
+									minHeight: 44,
+									borderRadius: 10,
+									alignItems: 'center',
+									justifyContent: 'center',
+									backgroundColor: '#3ba55d',
+									opacity:
+										broadcastingSound ||
+										!stored.soundboardSoundId
+											? 0.55
+											: 1,
+								}}
 							>
-								<Text style={{ color: '#fff', fontWeight: '700' as const }}>
-									{broadcastingSound ? 'Transmitindo...' : 'Tocar para todos na call'}
+								<Text
+									style={{
+										color: '#fff',
+										fontWeight: '700' as const,
+									}}
+								>
+									{broadcastingSound
+										? 'Transmitindo...'
+										: 'Tocar para todos na call'}
 								</Text>
 							</Pressable>
 						</View>
@@ -287,11 +335,28 @@ export default function SettingsComponent({
 							}}
 						>
 							<Text style={{ color: '#b5bac1', fontSize: 12 }}>
-								‘Ouvir’ é uma prévia local; ‘Tocar na call’ transmite para os participantes. A lista prioriza o catálogo interno do próprio Discord e, quando ele ainda não carregou todos os sons, complementa com os sons padrão e do servidor atual.
+								‘Ouvir’ é uma prévia local; ‘Tocar na call’
+								transmite para os participantes. A lista
+								prioriza o catálogo interno do próprio Discord
+								e, quando ele ainda não carregou todos os sons,
+								complementa com os sons padrão e do servidor
+								atual.
 							</Text>
 							{soundboardCatalog ? (
-								<Text style={{ color: soundboardCatalog.complete ? '#3ba55d' : '#faa61a', fontSize: 11 }}>
-									{soundboardCatalog.complete ? 'Catálogo completo do Soundboard do Discord.' : soundboardCatalog.source === 'discord-store' ? 'Catálogo parcial carregado pelo próprio Discord; o restante ainda não foi confirmado pelo cliente.' : 'Fallback da API: sons padrão e do servidor atual; o catálogo completo do cliente não está disponível.'}
+								<Text
+									style={{
+										color: soundboardCatalog.complete
+											? '#3ba55d'
+											: '#faa61a',
+										fontSize: 11,
+									}}
+								>
+									{soundboardCatalog.complete
+										? 'Catálogo completo do Soundboard do Discord.'
+										: soundboardCatalog.source ===
+												'discord-store'
+											? 'Catálogo parcial carregado pelo próprio Discord; o restante ainda não foi confirmado pelo cliente.'
+											: 'Fallback da API: sons padrão e do servidor atual; o catálogo completo do cliente não está disponível.'}
 								</Text>
 							) : null}
 							<Pressable
@@ -307,18 +372,28 @@ export default function SettingsComponent({
 									opacity: loadingSoundboard ? 0.6 : 1,
 								}}
 							>
-								<Text style={{ color: '#f2f3f5', fontWeight: '700' as const }}>
-									{loadingSoundboard ? 'Carregando sons...' : 'Carregar / atualizar sons'}
+								<Text
+									style={{
+										color: '#f2f3f5',
+										fontWeight: '700' as const,
+									}}
+								>
+									{loadingSoundboard
+										? 'Carregando sons...'
+										: 'Carregar / atualizar sons'}
 								</Text>
 							</Pressable>
 							{soundboardError ? (
-								<Text style={{ color: '#ed4245', fontSize: 12 }}>
+								<Text
+									style={{ color: '#ed4245', fontSize: 12 }}
+								>
 									{soundboardError}
 								</Text>
 							) : null}
 						</View>
 						{soundboardSounds.map(sound => {
-							const selected = stored.soundboardSoundId === sound.id
+							const selected =
+								stored.soundboardSoundId === sound.id
 							return (
 								<View
 									key={sound.id}
@@ -333,14 +408,35 @@ export default function SettingsComponent({
 									<Pressable
 										accessibilityRole="button"
 										accessibilityLabel={`Selecionar som ${sound.name}`}
-										onPress={() => void selectSoundboardSound(sound)}
-										style={{ flex: 1, minHeight: 42, justifyContent: 'center' }}
+										onPress={() =>
+											void selectSoundboardSound(sound)
+										}
+										style={{
+											flex: 1,
+											minHeight: 42,
+											justifyContent: 'center',
+										}}
 									>
-										<Text style={{ color: '#f2f3f5', fontWeight: '700' as const }}>
-											{selected ? '✓ ' : ''}{sound.name}
+										<Text
+											style={{
+												color: '#f2f3f5',
+												fontWeight: '700' as const,
+											}}
+										>
+											{selected ? '✓ ' : ''}
+											{sound.name}
 										</Text>
-										<Text style={{ color: '#b5bac1', fontSize: 11 }}>
-											{sound.sourceGuildId ? (getGuildName(sound.sourceGuildId) || 'Som de servidor') : 'Som padrão do Discord'}
+										<Text
+											style={{
+												color: '#b5bac1',
+												fontSize: 11,
+											}}
+										>
+											{sound.sourceGuildId
+												? getGuildName(
+														sound.sourceGuildId,
+													) || 'Som de servidor'
+												: 'Som padrão do Discord'}
 										</Text>
 									</Pressable>
 									<Pressable
@@ -356,7 +452,12 @@ export default function SettingsComponent({
 											backgroundColor: '#5865f2',
 										}}
 									>
-										<Text style={{ color: '#fff', fontWeight: '700' as const }}>
+										<Text
+											style={{
+												color: '#fff',
+												fontWeight: '700' as const,
+											}}
+										>
 											Ouvir
 										</Text>
 									</Pressable>

@@ -1145,10 +1145,12 @@ internal class VoiceRecorderController(private val pluginStorage: File) {
                 webRtcSessions.values.toList()
             ).mapNotNull { it.recoveryFailure }.distinct().joinToString(" | "),
         "lastRecoveryCheckpointNanos" to (
-            listOfNotNull(session, microphoneSession) +
-                additionalTrackSessions.values.toList() +
-                webRtcSessions.values.toList()
-            ).map { it.recoveryLastCheckpointNanos }.maxOrNull() ?: 0L,
+            (
+                listOfNotNull(session, microphoneSession) +
+                    additionalTrackSessions.values.toList() +
+                    webRtcSessions.values.toList()
+            ).map { it.recoveryLastCheckpointNanos }.maxOrNull() ?: 0L
+        ),
         "availableStorageBytes" to pluginStorage.usableSpace,
     )
 

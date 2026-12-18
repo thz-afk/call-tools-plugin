@@ -3,8 +3,8 @@ import {
 	hasOwn,
 	hostProp,
 	isDiscordSnowflake,
-	isSoundboardSoundId,
 	isRecord,
+	isSoundboardSoundId,
 	ownValue,
 	safeDisplayText,
 } from './pure/validation.ts'
@@ -117,7 +117,10 @@ export function parseSettingsPatch(value: unknown): Partial<Settings> {
 					? safeDisplayText(soundboardSoundName, 64)
 					: ''
 		}
-		const soundboardSourceGuildId = ownValue(value, 'soundboardSourceGuildId')
+		const soundboardSourceGuildId = ownValue(
+			value,
+			'soundboardSourceGuildId',
+		)
 		if (
 			soundboardSourceGuildId === '' ||
 			isDiscordSnowflake(soundboardSourceGuildId)
@@ -1023,7 +1026,12 @@ export function recordSpeakingEvent(
 	atMs: unknown,
 ) {
 	const session = recorderUi.session
-	if (!session || (recorderUi.state !== 'recording' && recorderUi.state !== 'waiting_audio')) return
+	if (
+		!session ||
+		(recorderUi.state !== 'recording' &&
+			recorderUi.state !== 'waiting_audio')
+	)
+		return
 	if (
 		!isDiscordSnowflake(userId) ||
 		typeof speaking !== 'boolean' ||
@@ -1091,6 +1099,9 @@ declare module '@valenced/modules/native' {
 			[soundId: string],
 			{ started?: boolean; error?: string },
 		]
-		'dev.valenced.call-tools.soundboard.stopPreview': [[], { stopped?: boolean }]
+		'dev.valenced.call-tools.soundboard.stopPreview': [
+			[],
+			{ stopped?: boolean },
+		]
 	}
 }
