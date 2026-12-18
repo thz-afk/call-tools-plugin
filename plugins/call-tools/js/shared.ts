@@ -42,6 +42,11 @@ export interface Settings {
 	soundboardSoundId: string
 	soundboardSoundName: string
 	soundboardSourceGuildId: string
+	/** Dev mode: on-device move-sheet sizing experiments. */
+	devSheetEnabled: boolean
+	devSheetHeightPercent: number
+	devSheetUseContainerProps: boolean
+	devSheetFixedContainer: boolean
 }
 
 export const DefaultSettings: Settings = {
@@ -62,6 +67,10 @@ export const DefaultSettings: Settings = {
 	soundboardSoundId: '',
 	soundboardSoundName: '',
 	soundboardSourceGuildId: '',
+	devSheetEnabled: false,
+	devSheetHeightPercent: 100,
+	devSheetUseContainerProps: false,
+	devSheetFixedContainer: false,
 }
 
 let currentSettings: Settings = { ...DefaultSettings }
@@ -76,6 +85,9 @@ const SETTING_BOOLEAN_KEYS = [
 	'confirmBeforeRecord',
 	'ticketNotificationsEnabled',
 	'soundboardAutoPlay',
+	'devSheetEnabled',
+	'devSheetUseContainerProps',
+	'devSheetFixedContainer',
 ] as const
 
 /**
@@ -135,6 +147,16 @@ export function parseSettingsPatch(value: unknown): Partial<Settings> {
 			duration === 15
 		) {
 			parsed.ticketNotificationDurationSec = duration
+		}
+		const devHeight = ownValue(value, 'devSheetHeightPercent')
+		if (
+			typeof devHeight === 'number' &&
+			Number.isFinite(devHeight) &&
+			devHeight >= 30 &&
+			devHeight <= 100 &&
+			devHeight % 5 === 0
+		) {
+			parsed.devSheetHeightPercent = devHeight
 		}
 		const excluded = ownValue(value, 'excludedParticipantIds')
 		const excludedSnapshot =

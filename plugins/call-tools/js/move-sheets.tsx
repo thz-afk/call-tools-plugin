@@ -6,6 +6,7 @@ import { Image, Pressable, Text, useWindowDimensions, View } from 'react-native'
 import {
 	canWithPermission,
 	channelGuildId,
+	copyText,
 	getChannelRecord,
 	getCurrentUserId,
 	getGuildVoiceChannels,
@@ -26,7 +27,7 @@ import {
 	snapshotHostControlButtons,
 } from './pure/validation'
 import { currentVoiceChannelId, SheetRecorderSection } from './recorder'
-import { getSettings, markHook } from './shared'
+import { getSettings, markHook, setSettings } from './shared'
 import type { VoiceDestination, VoiceParticipantInfo } from './discord'
 import type { MoveAttemptResult } from './pure/move-logic'
 import type { ControlButtonDescriptor } from './recorder'
@@ -42,6 +43,33 @@ export interface MoveSheetProps {
 
 const styles = {
 	container: { flex: 1, paddingHorizontal: 16, paddingBottom: 16 },
+	devPanel: {
+		borderWidth: 1,
+		borderColor: '#f0b232',
+		borderRadius: 10,
+		padding: 10,
+		marginBottom: 10,
+		backgroundColor: '#1e1f22',
+	},
+	devTitle: { color: '#f0b232', fontSize: 12, fontWeight: '700' as const },
+	devText: { color: '#dbdee1', fontSize: 12, marginTop: 4 },
+	devButtons: {
+		flexDirection: 'row' as const,
+		flexWrap: 'wrap' as const,
+		gap: 8,
+		marginTop: 8,
+	},
+	devButton: {
+		backgroundColor: '#2b2d31',
+		borderRadius: 8,
+		paddingVertical: 8,
+		paddingHorizontal: 10,
+	},
+	devButtonText: {
+		color: '#f2f3f5',
+		fontSize: 12,
+		fontWeight: '700' as const,
+	},
 	title: {
 		color: '#f2f3f5',
 		fontSize: 17,
@@ -604,6 +632,39 @@ export function MoveSheet({
 	} | null>(null)
 	const [loadError, setLoadError] = useState<string | null>(null)
 	const { height: windowHeight } = useWindowDimensions()
+	const [devSheet, setDevSheet] = useState(() => {
+		const current = getSettings()
+		return {
+			enabled: current.devSheetEnabled,
+			heightPercent: current.devSheetHeightPercent,
+			useContainerProps: current.devSheetUseContainerProps,
+			fixedContainer: current.devSheetFixedContainer,
+		}
+	})
+	const sheetHeightPercent = devSheet.enabled ? devSheet.heightPercent : 100
+	const sheetHeight = Math.round((windowHeight * sheetHeightPercent) / 100)
+	const updateDevSheet = (patch: Partial<typeof devSheet>) => {
+		const next = { ...devSheet, ...patch }
+		setDevSheet(next)
+		setSettings({
+			devSheetEnabled: next.enabled,
+			devSheetHeightPercent: next.heightPercent,
+			devSheetUseContainerProps: next.useContainerProps,
+			devSheetFixedContainer: next.fixedContainer,
+		})
+	}
+	const copyDevConfig = async () => {
+		const text = [
+			`Call Tools dev sheet windowHeight=${Math.round(windowHeight)}dp percent=${sheetHeightPercent} height=${sheetHeight}dp`,
+			`containerProps=${devSheet.useContainerProps ? 'on' : 'off'} fixedContainer=${devSheet.fixedContainer ? 'on' : 'off'} startExpanded=true handleDisabled=true`,
+		].join(' | ')
+		try {
+			await copyText(text)
+			toast('Configuração dev copiada.', 'success')
+		} catch {
+			toast('Não foi possível copiar a configuração dev.', 'critical')
+		}
+	}
 
 	const sourceChannel = useMemo(
 		() => getChannelRecord(sourceChannelId),
@@ -644,7 +705,15 @@ export function MoveSheet({
 		if (participants.length > 0 || screen === 'members') {
 			sheetRef.current?.expandActionSheet?.()
 		}
-	}, [participants.length, screen, windowHeight])
+	}, [
+		participants.length,
+		screen,
+		windowHeight,
+		devSheet.enabled,
+		devSheet.heightPercent,
+		devSheet.useContainerProps,
+		devSheet.fixedContainer,
+	])
 
 	const chosen = participants.filter(p => selected.has(p.id))
 
@@ -811,12 +880,29 @@ export function MoveSheet({
 	return (
 		<Design.BottomSheet
 			startExpanded
-			startHeight={Math.round(windowHeight)}
-			maxHeight={Math.round(windowHeight)}
+			startHeight={sheetHeight}
+			maxHeight={sheetHeight}
 			handleDisabled
+			containerHeight={
+				devSheet.enabled && devSheet.useContainerProps
+					? sheetHeight
+					: undefined
+			}
+			contentHeight={
+				devSheet.enabled && devSheet.useContainerProps
+					? sheetHeight
+					: undefined
+			}
 			ref={sheetRef}
 		>
-			<View style={styles.container}>
+			<View
+				style={[
+					styles.container,
+					devSheet.enabled && devSheet.fixedContainer
+						? { height: sheetHeight }
+						: null,
+				]}
+			>
 				<View
 					style={{
 						flexDirection: 'row',
@@ -851,6 +937,113 @@ export function MoveSheet({
 						</Text>
 					</Pressable>
 				</View>
+				{devSheet.enabled ? (
+					<View style={styles.devPanel}>
+						<Text style={styles.devTitle}>
+							MODO DEV — dimensionamento da folha
+						</Text>
+						<Text style={styles.devText}>
+							windowHeight={Math.round(windowHeight)}dp · altura=
+							{sheetHeightPercent}% ({sheetHeight}dp)
+						</Text>
+						<Text style={styles.devText}>
+							containerHeight/contentHeight:{' '}
+							{devSheet.useContainerProps ? 'ON' : 'OFF'} ·
+							container:{' '}
+							{devSheet.fixedContainer ? 'fixo' : 'flex'}
+						</Text>
+						<View style={styles.devButtons}>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Diminuir altura da folha em 5%"
+								style={styles.devButton}
+								onPress={() =>
+									updateDevSheet({
+										heightPercent: Math.max(
+											30,
+											devSheet.heightPercent - 5,
+										),
+									})
+								}
+							>
+								<Text style={styles.devButtonText}>
+									Altura −5%
+								</Text>
+							</Pressable>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Aumentar altura da folha em 5%"
+								style={styles.devButton}
+								onPress={() =>
+									updateDevSheet({
+										heightPercent: Math.min(
+											100,
+											devSheet.heightPercent + 5,
+										),
+									})
+								}
+							>
+								<Text style={styles.devButtonText}>
+									Altura +5%
+								</Text>
+							</Pressable>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Alternar containerHeight e contentHeight"
+								style={styles.devButton}
+								onPress={() =>
+									updateDevSheet({
+										useContainerProps:
+											!devSheet.useContainerProps,
+									})
+								}
+							>
+								<Text style={styles.devButtonText}>
+									Props container:{' '}
+									{devSheet.useContainerProps ? 'ON' : 'OFF'}
+								</Text>
+							</Pressable>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Alternar container fixo ou flex"
+								style={styles.devButton}
+								onPress={() =>
+									updateDevSheet({
+										fixedContainer:
+											!devSheet.fixedContainer,
+									})
+								}
+							>
+								<Text style={styles.devButtonText}>
+									Container:{' '}
+									{devSheet.fixedContainer ? 'fixo' : 'flex'}
+								</Text>
+							</Pressable>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Expandir folha agora"
+								style={styles.devButton}
+								onPress={() =>
+									sheetRef.current?.expandActionSheet?.()
+								}
+							>
+								<Text style={styles.devButtonText}>
+									Expandir agora
+								</Text>
+							</Pressable>
+							<Pressable
+								accessibilityRole="button"
+								accessibilityLabel="Copiar configuração dev"
+								style={styles.devButton}
+								onPress={() => void copyDevConfig()}
+							>
+								<Text style={styles.devButtonText}>
+									Copiar config
+								</Text>
+							</Pressable>
+						</View>
+					</View>
+				) : null}
 				{screen === 'members' && (
 					<MembersScreen
 						participants={participants}

@@ -637,6 +637,21 @@ export default function SettingsComponent({
 						/>
 					</TableRowGroup>
 
+					<TableRowGroup title="Modo Dev (dimensionamento)">
+						<TableSwitchRow
+							label="Ativar Modo Dev da folha"
+							subLabel="Controles de altura na folha de mover para teste no aparelho"
+							value={stored.devSheetEnabled}
+							onValueChange={value =>
+								void set('devSheetEnabled', value)
+							}
+						/>
+						<TableRow
+							label="Altura atual (Dev)"
+							subLabel={`${stored.devSheetHeightPercent}% — ajuste os botões dentro da folha de mover`}
+						/>
+					</TableRowGroup>
+
 					<TableRowGroup title="Diagnóstico">
 						<TableRow
 							label="Versão do plugin"
