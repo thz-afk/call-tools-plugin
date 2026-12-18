@@ -480,14 +480,14 @@ export function MoveSheet({
 	return (
 		<Design.BottomSheet
 			startExpanded
-			startHeight={Math.round(windowHeight * 0.85)}
+			startHeight={Math.round(windowHeight * 0.92)}
 			maxHeight={Math.round(windowHeight * 0.92)}
 			handleDisabled
 		>
 			<View
 				style={[
 					styles.container,
-					{ height: Math.round(windowHeight * 0.85) },
+					{ height: Math.round(windowHeight * 0.92) },
 				]}
 			>
 				<View
