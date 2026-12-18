@@ -41,7 +41,7 @@ export interface MoveSheetProps {
 }
 
 const styles = {
-	container: { paddingHorizontal: 16, paddingBottom: 16 },
+	container: { flex: 1, paddingHorizontal: 16, paddingBottom: 16 },
 	title: {
 		color: '#f2f3f5',
 		fontSize: 17,
@@ -637,16 +637,14 @@ export function MoveSheet({
 	}, [sourceChannel, sourceChannelId, effectiveGuildId, currentUserId])
 
 	// The sheet can open at its initial (lower) snap when the participant
-	// list is not loaded yet or the window height has not settled; force
-	// the expanded snap on mount, on window-height changes, and again once
-	// participants arrive so the picker always opens at the top.
+	// list is not loaded yet, the window height has not settled, or the
+	// screen changes; force the expanded snap in all of those cases so
+	// the picker always opens at the top and never shrinks between steps.
 	useEffect(() => {
-		sheetRef.current?.expandActionSheet?.()
-	}, [windowHeight])
-
-	useEffect(() => {
-		if (participants.length > 0) sheetRef.current?.expandActionSheet?.()
-	}, [participants.length])
+		if (participants.length > 0 || screen === 'members') {
+			sheetRef.current?.expandActionSheet?.()
+		}
+	}, [participants.length, screen, windowHeight])
 
 	const chosen = participants.filter(p => selected.has(p.id))
 
@@ -816,13 +814,9 @@ export function MoveSheet({
 			startHeight={Math.round(windowHeight)}
 			maxHeight={Math.round(windowHeight)}
 			handleDisabled
-			containerHeight={Math.round(windowHeight)}
-			contentHeight={Math.round(windowHeight)}
 			ref={sheetRef}
 		>
-			<View
-				style={[styles.container, { height: Math.round(windowHeight) }]}
-			>
+			<View style={styles.container}>
 				<View
 					style={{
 						flexDirection: 'row',
