@@ -605,6 +605,10 @@ export function MoveSheet({
 	const [loadError, setLoadError] = useState<string | null>(null)
 	const { height: windowHeight } = useWindowDimensions()
 	const sheetHeight = Math.round(windowHeight)
+	// Open in flex mode first, then switch to the fixed-height container
+	// after the first layout (mirrors the dev-mode toggle that worked
+	// on-device: the host re-measures once the fixed height applies).
+	const [containerFixed, setContainerFixed] = useState(false)
 
 	const sourceChannel = useMemo(
 		() => getChannelRecord(sourceChannelId),
@@ -645,7 +649,7 @@ export function MoveSheet({
 		if (participants.length > 0 || screen === 'members') {
 			sheetRef.current?.expandActionSheet?.()
 		}
-	}, [participants.length, screen, windowHeight])
+	}, [participants.length, screen, windowHeight, containerFixed])
 
 	// The host sheet registers its snap points and runs its opening
 	// animation after mount; an expand issued only at mount can land on
@@ -829,8 +833,14 @@ export function MoveSheet({
 			ref={sheetRef}
 		>
 			<View
-				style={[styles.container, { height: sheetHeight }]}
-				onLayout={() => sheetRef.current?.expandActionSheet?.()}
+				style={[
+					styles.container,
+					containerFixed ? { height: sheetHeight } : null,
+				]}
+				onLayout={() => {
+					if (!containerFixed) setContainerFixed(true)
+					sheetRef.current?.expandActionSheet?.()
+				}}
 			>
 				<View
 					style={{
